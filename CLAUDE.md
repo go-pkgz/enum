@@ -31,7 +31,7 @@ go install github.com/go-pkgz/enum@latest
 
 ### Linting and Formatting
 ```bash
-# Run linter (golangci-lint v2.12.2)
+# Run linter (golangci-lint v2.16.0)
 golangci-lint run
 
 # Format code
