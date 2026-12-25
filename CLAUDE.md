@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`enum` is a Go code generator that creates type-safe, marshalable enum implementations from simple type definitions. It generates idiomatic Go code with zero runtime dependencies and supports JSON, SQL, MongoDB BSON, and YAML marshaling through optional flags.
+`enum` is a Go code generator that creates type-safe, marshalable enum implementations from simple type definitions. It generates idiomatic Go code with no runtime dependencies, unless `-bson` or `-yaml` is set, and supports JSON, SQL, MongoDB BSON, and YAML marshaling through optional flags.
 
 ## Commands
 
@@ -31,7 +31,7 @@ go install github.com/go-pkgz/enum@latest
 
 ### Linting and Formatting
 ```bash
-# Run linter (golangci-lint v2.0.2)
+# Run linter (golangci-lint v2.12.2)
 golangci-lint run
 
 # Format code
@@ -41,8 +41,9 @@ goimports -w .
 
 ### Generate Enums
 ```bash
-# Generate using go:generate directives
-go generate ./...
+# Regenerate the committed enums, ./... skips _examples and testdata
+(cd _examples/status && go generate .)
+go build && (cd internal/generator/testdata/integration && go generate .)
 
 # Direct invocation examples
 go run github.com/go-pkgz/enum@latest -type status -lower
@@ -56,9 +57,9 @@ go run github.com/go-pkgz/enum@latest -type status -lower -sql -bson -yaml
 1. **main.go** - CLI entry point that parses flags and invokes the generator
 2. **internal/generator/generator.go** - Core generator logic:
    - Parses Go AST to find enum constants
-   - Evaluates constant values including iota and binary expressions
    - Generates code from template with conditional blocks for features
-3. **internal/generator/enum.go.tmpl** - Go template for generated code with conditional sections for SQL/BSON/YAML
+3. **internal/generator/constexpr.go** - Evaluates constant expressions, including iota
+4. **internal/generator/enum.go.tmpl** - Go template for generated code with conditional sections for SQL/BSON/YAML
 
 ### Key Design Decisions
 
@@ -73,13 +74,13 @@ go run github.com/go-pkgz/enum@latest -type status -lower -sql -bson -yaml
 - **JSON**: Via `encoding.TextMarshaler`/`TextUnmarshaler` (always generated)
 - **SQL** (`-sql` flag): Implements `database/sql/driver.Valuer` and `sql.Scanner`
   - Smart NULL handling: uses zero value if available, errors otherwise
-- **BSON** (`-bson` flag): Implements `MarshalBSONValue`/`UnmarshalBSONValue` for MongoDB
+- **BSON** (`-bson` flag): Implements `MarshalBSONValue`/`UnmarshalBSONValue` for mongo-driver v1
   - Stores as string values, not documents
 - **YAML** (`-yaml` flag): Implements `yaml.Marshaler`/`yaml.Unmarshaler` for gopkg.in/yaml.v3
 
 ### Testing Strategy
 
-1. **Unit tests** (`generator_test.go`): Test parsing, generation, edge cases
+1. **Unit tests** (`generator_test.go`, `constexpr_test.go`): Test parsing, generation, edge cases
 2. **Integration tests** (`integration_test.go`):
    - `TestRuntimeIntegration`: Full pipeline test that builds binary, generates code, runs tests with real databases
    - Uses testcontainers for MongoDB integration testing

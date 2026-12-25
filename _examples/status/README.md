@@ -22,7 +22,7 @@ go run ../../main.go -type status -lower -bson -sql
 ```
 
 Notes
-- `-bson` uses mongo-go-driver BSON interfaces; values are stored as strings.
+- `-bson` uses the BSON interfaces of mongo-go-driver v1; values are stored as strings.
 - `-sql` implements `driver.Valuer` and `sql.Scanner`.
 - `-yaml` implements `yaml.Marshaler`/`yaml.Unmarshaler` (gopkg.in/yaml.v3).
 

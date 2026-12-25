@@ -486,7 +486,7 @@ func TestDeclarationOrderPreservation(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(tmpDir, "order_test_enum.go"))
 	require.NoError(t, err)
 
-	// check that values appear in declaration order in Values() function
+	// check that values appear in declaration order in Values variable
 	// the order should be Zero, Alpha, Charlie, Bravo (not alphabetical)
 	contentStr := string(content)
 
@@ -718,7 +718,7 @@ const (
 		err = gen.Generate()
 		require.NoError(t, err)
 
-		// check that output directory has same permissions as source directory
+		// check that output directory is not created with 0700
 		outputInfo, err := os.Stat(outputDir)
 		require.NoError(t, err)
 		// on some OS TempDir may return different permissions, so we just check it's not 0700
@@ -1260,7 +1260,7 @@ func TestUnderscorePlaceholderConstants(t *testing.T) {
 }
 
 func TestDivisionOperationsWithIota(t *testing.T) {
-	// test division operations in applyIotaOperation
+	// test division operations
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "test.go")
 	src := `package test
@@ -1398,7 +1398,7 @@ const (
 func TestEmptyValueSpec(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "test.go")
-	// create a const block with type declaration but no names
+	// create a const block with a name but without the type
 	src := `package test
 type emptySpec int
 const (

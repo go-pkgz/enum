@@ -41,7 +41,7 @@ var intTypes = map[string]intTypeInfo{
 	"byte":    {bits: 8, signed: false},
 }
 
-// typedValue is a constant value together with the builtin integer type it carries. the type is empty
+// typedValue is a constant value together with the builtin type it carries. the type is empty
 // for an untyped constant, it only becomes known through a conversion or a typed declaration, and it
 // matters for ^x, which complements within the width of its operand.
 type typedValue struct {
@@ -60,7 +60,7 @@ var floatTypes = map[string]bool{"float32": true, "float64": true}
 // constDecl is a constant declaration together with the iota value in effect where it appears
 type constDecl struct {
 	expr    ast.Expr // expression to evaluate, inherited from the previous spec when omitted
-	typ     string   // builtin type of the declaration, empty when untyped
+	typ     string   // type name of the declaration, empty when untyped
 	iotaVal int64    // iota value of the spec holding this declaration
 }
 
@@ -139,8 +139,8 @@ func (r *constResolver) addConstBlock(decl *ast.GenDecl) {
 	}
 }
 
-// builtinOf resolves a type name to the builtin number type it is defined as, empty when it is not a
-// number type or the definition is not visible. a type declared by the package is followed first, it
+// builtinOf resolves a type name to the builtin number or string type it is defined as, empty when it is
+// neither or the definition is not visible. a type declared by the package is followed first, it
 // shadows a builtin of the same name.
 func (r *constResolver) builtinOf(name string) string {
 	seen := map[string]struct{}{}
@@ -514,8 +514,8 @@ func (r *constResolver) convert(v typedValue, typ string) (typedValue, error) {
 	return typedValue{value: iv, typ: typ}, nil
 }
 
-// literalValue converts an integer or character literal, covering every base and digit separator
-// the language allows
+// literalValue converts an integer, float, string or character literal, covering every base and digit
+// separator the language allows
 func literalValue(lit *ast.BasicLit) (constant.Value, error) {
 	switch lit.Kind {
 	case token.INT, token.FLOAT, token.STRING:

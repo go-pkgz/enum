@@ -33,7 +33,7 @@ type Generator struct {
 	values         map[string]*constValue // const values found with metadata
 	pkgName        string                 // package name from source file
 	srcDir         string                 // source directory
-	lowerCase      bool                   // use lower case for marshal/unmarshal
+	lowerCase      bool                   // use lower case for string representations
 	generateGetter bool                   // generate getter methods for enum values
 	underlyingType string                 // underlying type (e.g., "uint8", "int", etc.)
 	builtinType    string                 // the same, with a type declared by the source package replaced by its builtin type
@@ -57,7 +57,7 @@ type Value struct {
 	Name        string   // e.g., "Active"
 	Index       string   // enum value, rendered as a go integer literal
 	Aliases     []string // e.g., ["rw", "read-write"] from // enum:alias=rw,read-write
-	Comment     string   // doc comment for the generated public constant
+	Comment     string   // doc comment for the generated public variable
 }
 
 // New creates a new Generator instance
@@ -76,7 +76,7 @@ func New(typeName, path string) (*Generator, error) {
 	}, nil
 }
 
-// SetLowerCase sets the lower case flag for marshal/unmarshal values
+// SetLowerCase sets the lower case flag for string representations
 func (g *Generator) SetLowerCase(lower bool) {
 	g.lowerCase = lower
 }
@@ -97,8 +97,8 @@ func (g *Generator) SetGenerateYAML(v bool) { g.generateYAML = v }
 
 // Parse reads the source directory and extracts enum information. it looks for const values
 // that start with the enum type name, for example if type is "status", it will find all const values
-// that start with "status". The values must use iota and be in sequence. The values map will contain
-// the const name and its iota value, for example: {"statusActive": 1, "statusInactive": 2}
+// that start with "status". The values may be integers or constant expressions, iota included. The values map
+// will contain the const name and its value, for example: {"statusActive": 1, "statusInactive": 2}
 func (g *Generator) Parse(dir string) error {
 	g.srcDir = dir
 	fset := token.NewFileSet()
@@ -244,14 +244,14 @@ func (g *Generator) parseConstBlock(decl *ast.GenDecl, resolver *constResolver) 
 }
 
 // Generate creates the enum code file. it takes the const values found in Parse and creates
-// a new type with json, sql and text marshaling support. the generated code includes:
+// a new type with text marshaling support, and sql, bson and yaml when enabled. the generated code includes:
 //   - exported type with private name and value fields (e.g., Status{name: "active", value: 1})
 //   - string representation (String method)
 //   - text marshaling (MarshalText/UnmarshalText methods)
-//   - sql marshaling (Value/Scan methods for driver.Valuer and sql.Scanner)
+//   - sql, bson and yaml marshaling, each only when enabled
 //   - parsing functions (Parse/Must variants)
-//   - exported const values (e.g., StatusActive)
-//   - helper functions to get all values and names
+//   - exported variables for the values (e.g., StatusActive)
+//   - variables with all values and names
 func (g *Generator) Generate() error {
 	// validate aliases: no duplicates and no conflicts with canonical names
 	if err := g.validateAliases(); err != nil {
@@ -364,7 +364,7 @@ func (g *Generator) Generate() error {
 
 	// ensure output directory exists
 	if g.Path != "" {
-		// get source directory permissions or use 0o755 as fallback
+		// use permissions of the parent directory or 0o755 as fallback
 		dirPerm := os.FileMode(0o755)
 		if info, err := os.Stat(filepath.Dir(g.Path)); err == nil && info.IsDir() {
 			dirPerm = info.Mode().Perm()
@@ -378,7 +378,7 @@ func (g *Generator) Generate() error {
 	// write generated code to file
 	outputName := filepath.Join(g.Path, getFileNameForType(g.Type))
 
-	// use source file permissions or 0o644 as fallback
+	// generated file is created with 0o644
 	filePerm := os.FileMode(0o644)
 
 	if err := os.WriteFile(outputName, src, filePerm); err != nil {
@@ -543,6 +543,6 @@ var tmplt string
 // - Marshal/Unmarshal for JSON support
 // - Parse function with error handling
 // - Must variant that panics on error
-// - exported const values
-// - Values and Names helper functions
+// - exported variables for the values
+// - Values and Names variables
 var enumTemplate = template.Must(template.New("enum").Funcs(funcMap).Parse(tmplt))

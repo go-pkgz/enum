@@ -59,7 +59,7 @@ func TestGenerateEnumWithAllFeatures(t *testing.T) {
 	// don't cleanup - we need the generated file for integration tests
 }
 
-// TestMongoDBIntegration tests MongoDB operations with containers
+// TestMongoDBIntegration verifies the generated BSON code, without MongoDB
 func TestMongoDBIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
