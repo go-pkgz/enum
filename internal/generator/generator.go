@@ -150,26 +150,22 @@ func (g *Generator) Parse(dir string) error {
 	return nil
 }
 
-// parseFile processes a single file for enum declarations
+// parseFile processes the package level constants of a single file, the generated code can't use the ones of a function
 func (g *Generator) parseFile(file *ast.File, resolver *constResolver) error {
-	var err error
-	ast.Inspect(file, func(n ast.Node) bool {
-		if err != nil {
-			return false
+	for _, d := range file.Decls {
+		if decl, ok := d.(*ast.GenDecl); ok && decl.Tok == token.CONST {
+			if err := g.parseConstBlock(decl, resolver); err != nil {
+				return err
+			}
 		}
-		if decl, ok := n.(*ast.GenDecl); ok && decl.Tok == token.CONST {
-			err = g.parseConstBlock(decl, resolver)
-			return false
-		}
-		return true
-	})
-	return err
+	}
+	return nil
 }
 
 // extractUnderlyingType finds the type declaration and extracts its underlying type
 func (g *Generator) extractUnderlyingType(file *ast.File) {
-	ast.Inspect(file, func(n ast.Node) bool {
-		if decl, ok := n.(*ast.GenDecl); ok && decl.Tok == token.TYPE {
+	for _, d := range file.Decls {
+		if decl, ok := d.(*ast.GenDecl); ok && decl.Tok == token.TYPE {
 			for _, spec := range decl.Specs {
 				if tspec, ok := spec.(*ast.TypeSpec); ok && tspec.Name.Name == g.Type {
 					// found our type, extract the underlying type
@@ -179,8 +175,7 @@ func (g *Generator) extractUnderlyingType(file *ast.File) {
 				}
 			}
 		}
-		return true
-	})
+	}
 }
 
 // parseConstBlock extracts enum values from a const block. a spec without an expression repeats the

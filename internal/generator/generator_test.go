@@ -592,6 +592,8 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 			path: "../out", pkg: "out"},
 		{name: "parent directory", src: "package source\n\ntype status uint8" + statuses, path: "..", pkg: "parent"},
 		{name: "directory named with a keyword", src: "package source\n\ntype status uint8" + statuses, path: "../default", pkg: "enum"},
+		{name: "constant and type inside a function", src: "package source\n\ntype status uint8" + statuses +
+			"\nfunc fn() int {\n\ttype status string\n\tconst statusLocal = 7\n\treturn statusLocal\n}\n", pkg: "source"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -619,6 +621,7 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 				assert.Contains(t, string(content), "Index() uint8 ")
 			}
 			assert.Contains(t, string(content), "\npackage "+tt.pkg+"\n")
+			assert.NotContains(t, string(content), "StatusLocal")
 			out, err := exec.Command("go", "vet", "../...").CombinedOutput()
 			require.NoError(t, err, string(out))
 		})
