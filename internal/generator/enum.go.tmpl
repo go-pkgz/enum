@@ -201,7 +201,7 @@ func {{.Type | title}}Iter() func(yield func({{.Type | title}}) bool) {
 		}
 	}
 }
-
+{{if .InSource}}
 // These variables are used to prevent the compiler from reporting unused errors
 // for the original enum constants. They are intentionally placed in a var block
 // that is compiled away by the Go compiler.
@@ -213,3 +213,4 @@ var _ = func() bool {
     {{end -}}
     return true
 }()
+{{end -}}

@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -580,6 +581,50 @@ func TestGeneratorSubdir(t *testing.T) {
 	assert.Contains(t, string(content), "package subpkg")
 }
 
+func TestGeneratorOutputCompiles(t *testing.T) {
+	const statuses = "\n\nconst (\n\tstatusUnknown status = iota\n\tstatusActive\n)\n"
+	tests := []struct {
+		name, src, path, pkg string
+	}{
+		{name: "source directory", src: "package source\n\ntype status uint8" + statuses, path: "../src", pkg: "source"},
+		{name: "another directory", src: "package source\n\ntype status uint8" + statuses, path: "../out", pkg: "out"},
+		{name: "another directory with a declared type", src: "package source\n\ntype base uint8\n\ntype status base" + statuses,
+			path: "../out", pkg: "out"},
+		{name: "parent directory", src: "package source\n\ntype status uint8" + statuses, path: "..", pkg: "parent"},
+		{name: "directory named with a keyword", src: "package source\n\ntype status uint8" + statuses, path: "../default", pkg: "enum"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "parent")
+			require.NoError(t, os.Mkdir(dir, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module test\n\ngo 1.23\n"), 0o600))
+			src := filepath.Join(dir, "src")
+			require.NoError(t, os.Mkdir(src, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(src, "status.go"), []byte(tt.src), 0o600))
+			tool := "//go:build ignore\n\npackage main\n\nfunc main() {}\n"
+			if tt.path == "../out" { // in the source directory, a second package makes the package name random
+				require.NoError(t, os.WriteFile(filepath.Join(src, "tool.go"), []byte(tool), 0o600))
+			}
+			t.Chdir(src)
+
+			gen, err := New("status", tt.path)
+			require.NoError(t, err)
+			gen.SetGenerateGetter(true)
+			require.NoError(t, gen.Parse("."))
+			require.NoError(t, gen.Generate())
+
+			content, err := os.ReadFile(filepath.Join(tt.path, "status_enum.go"))
+			require.NoError(t, err)
+			if tt.path == "../out" {
+				assert.Contains(t, string(content), "Index() uint8 ")
+			}
+			assert.Contains(t, string(content), "\npackage "+tt.pkg+"\n")
+			out, err := exec.Command("go", "vet", "../...").CombinedOutput()
+			require.NoError(t, err, string(out))
+		})
+	}
+}
+
 func TestGeneratorLowerCase(t *testing.T) {
 	t.Run("lower case values", func(t *testing.T) {
 		tmpDir := t.TempDir()
@@ -757,26 +802,6 @@ func TestGeneratorEdgeCases(t *testing.T) {
 		err = gen.Generate()
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to format source")
-	})
-
-	t.Run("invalid identifier", func(t *testing.T) {
-		tests := []struct {
-			name     string
-			input    string
-			expected bool
-		}{
-			{"empty", "", false},
-			{"starts with number", "123abc", false},
-			{"valid", "abc123", true},
-			{"valid with underscore", "abc_123", true},
-			{"starts with underscore", "_abc123", true},
-		}
-
-		for _, tc := range tests {
-			t.Run(tc.name, func(t *testing.T) {
-				assert.Equal(t, tc.expected, isValidGoIdentifier(tc.input))
-			})
-		}
 	})
 }
 

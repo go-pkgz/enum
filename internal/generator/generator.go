@@ -32,9 +32,11 @@ type Generator struct {
 	Path           string                 // output directory path
 	values         map[string]*constValue // const values found with metadata
 	pkgName        string                 // package name from source file
+	srcDir         string                 // source directory
 	lowerCase      bool                   // use lower case for marshal/unmarshal
 	generateGetter bool                   // generate getter methods for enum values
 	underlyingType string                 // underlying type (e.g., "uint8", "int", etc.)
+	builtinType    string                 // the same, with a type declared by the source package replaced by its builtin type
 	generateSQL    bool                   // generate SQL interfaces and imports
 	generateBSON   bool                   // generate BSON interfaces and imports
 	generateYAML   bool                   // generate YAML interfaces and imports
@@ -98,6 +100,7 @@ func (g *Generator) SetGenerateYAML(v bool) { g.generateYAML = v }
 // that start with "status". The values must use iota and be in sequence. The values map will contain
 // the const name and its iota value, for example: {"statusActive": 1, "statusInactive": 2}
 func (g *Generator) Parse(dir string) error {
+	g.srcDir = dir
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -128,6 +131,9 @@ func (g *Generator) Parse(dir string) error {
 		for _, file := range files {
 			resolver.addFile(file)
 			g.extractUnderlyingType(file)
+		}
+		if typ := resolver.builtinOf(g.Type); typ != "" { // another package in the same directory doesn't have the type
+			g.builtinType = typ
 		}
 
 		for _, file := range files {
@@ -314,15 +320,13 @@ func (g *Generator) Generate() error {
 		})
 	}
 
-	// determine output package name: use directory name if path is set
-	pkgName := g.pkgName
-	if g.Path != "" {
-		dir := filepath.Base(g.Path)
-		// ensure package name is a valid go identifier
-		if !isValidGoIdentifier(dir) {
-			pkgName = "enum" // fallback to a safe name
-		} else {
-			pkgName = dir
+	// determine output package name: use directory name if it is not the source directory
+	pkgName, underlyingType, inSource := g.pkgName, g.underlyingType, g.inSource()
+	if !inSource {
+		underlyingType = g.builtinType
+		pkgName = "enum"                                                                            // for a directory with a name that is not valid for a package
+		if dir, err := filepath.Abs(g.Path); err == nil && token.IsIdentifier(filepath.Base(dir)) { // the path can end with ..
+			pkgName = filepath.Base(dir)
 		}
 	}
 
@@ -334,6 +338,7 @@ func (g *Generator) Generate() error {
 		LowerCase      bool
 		GenerateGetter bool
 		UnderlyingType string
+		InSource       bool
 		GenerateSQL    bool
 		GenerateBSON   bool
 		GenerateYAML   bool
@@ -343,7 +348,8 @@ func (g *Generator) Generate() error {
 		Package:        pkgName,
 		LowerCase:      g.lowerCase,
 		GenerateGetter: g.generateGetter,
-		UnderlyingType: g.underlyingType,
+		UnderlyingType: underlyingType,
+		InSource:       inSource,
 		GenerateSQL:    g.generateSQL,
 		GenerateBSON:   g.generateBSON,
 		GenerateYAML:   g.generateYAML,
@@ -385,6 +391,17 @@ func (g *Generator) Generate() error {
 	}
 
 	return nil
+}
+
+// inSource reports whether the enum goes to the source directory. Another directory is another package,
+// where the private type and its constants are not available.
+func (g *Generator) inSource() bool {
+	if g.Path == "" {
+		return true
+	}
+	src, srcErr := os.Stat(g.srcDir)
+	out, outErr := os.Stat(g.Path)
+	return srcErr == nil && outErr == nil && os.SameFile(src, out)
 }
 
 // splitCamelCase splits a camel case string into words, it handles the sequential abbreviations
@@ -515,28 +532,6 @@ func parseDocComment(comment *ast.CommentGroup) string {
 		parts = append(parts, text)
 	}
 	return strings.Join(parts, " ")
-}
-
-// isValidGoIdentifier checks if a string is a valid Go identifier:
-// - must start with a letter or underscore
-// - can contain letters, digits, and underscores
-func isValidGoIdentifier(s string) bool {
-	if s == "" {
-		return false
-	}
-
-	for i, c := range s {
-		if i == 0 {
-			if !unicode.IsLetter(c) && c != '_' {
-				return false
-			}
-		} else {
-			if !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != '_' {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 var funcMap = template.FuncMap{

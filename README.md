@@ -123,7 +123,7 @@ package, and when a value does not fit the underlying type of the enum.
 ### Generator Options
 
 - `-type` (required): the name of the type to generate enum for (must be lowercase/private)
-- `-path`: output directory path (default: same as source)
+- `-path`: output directory path (default: same as source). In another directory, the package is named after it
 - `-lower`: use lowercase for string representations when marshaling/unmarshaling
 - `-getter`: enables the generation of an additional function, `Get{{Type}}ByID`, which attempts to find the corresponding enum element by its underlying integer ID. The `-getter` flag requires enum elements to have unique IDs to prevent undefined behavior.
 - `-sql` (default: off): add SQL support via `database/sql/driver.Valuer` and `sql.Scanner`
