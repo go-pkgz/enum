@@ -634,29 +634,42 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 }
 
 func TestGeneratorSourcePackage(t *testing.T) {
-	const constants = "\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive\n)\n"
+	const constants = "\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive // enum:alias=on\n)\n"
+	const sameConstants = "\n\nconst (\n\tstatusUnknown = iota + 5\n\tstatusActive\n)\n"
 	tests := []struct {
-		name, src, other string
+		name, src, other, typ string
 	}{
-		{name: "constants before another package", src: "package source" + constants, other: "package zzz\n"},
-		{name: "constants after another package", src: "package source" + constants, other: "package aaa\n"},
-		{name: "type before constants of another package", src: "package source\n\ntype status uint8" + constants,
-			other: "package zzz\n\nconst statusOther = 5\n"},
-		{name: "type after constants of another package", src: "package source\n\ntype status uint8" + constants,
-			other: "package aaa\n\nconst statusOther = 5\n"},
+		{name: "constants", src: constants, other: "\n"},
+		{name: "constants, another package with the type", src: constants, other: "\n\ntype status string\n"},
+		{name: "type and constants, another package with a constant", src: "\n\ntype status uint8" + constants,
+			other: "\n\nconst statusOther = 300\n", typ: "uint8"},
+		{name: "type and constants, another package with a string constant", src: "\n\ntype status uint8" + constants,
+			other: "\n\nconst statusFile = \"status.go\"\n", typ: "uint8"},
+		{name: "type and constants, another package with the same constants", src: "\n\ntype status uint8" + constants,
+			other: sameConstants, typ: "uint8"},
+		{name: "type and constants, another package with the type", src: "\n\ntype status uint8" + constants,
+			other: "\n\ntype status string\n", typ: "uint8"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "status.go"), []byte(tt.src), 0o600))
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "other.go"), []byte(tt.other), 0o600))
-			for range 10 { // a map of packages has no fixed order
-				gen, err := New("status", "")
-				require.NoError(t, err)
-				require.NoError(t, gen.Parse(dir))
-				require.Equal(t, "source", gen.pkgName)
-			}
-		})
+		for _, other := range []string{"aaa", "zzz"} { // names before and after the package with the enum
+			t.Run(tt.name+" "+other, func(t *testing.T) {
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "status.go"), []byte("package source"+tt.src), 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "other.go"), []byte("package "+other+tt.other), 0o600))
+				for range 10 { // a map of packages has no fixed order
+					gen, err := New("status", "")
+					require.NoError(t, err)
+					require.NoError(t, gen.Parse(dir))
+					require.Equal(t, "source", gen.pkgName)
+					require.Equal(t, tt.typ, gen.underlyingType)
+					require.Equal(t, tt.typ, gen.builtinType)
+					require.Len(t, gen.values, 2)
+					require.Equal(t, "0", gen.values["statusUnknown"].value.ExactString())
+					require.Equal(t, "1", gen.values["statusActive"].value.ExactString())
+					require.Equal(t, []string{"on"}, gen.values["statusActive"].aliases)
+				}
+			})
+		}
 	}
 }
 

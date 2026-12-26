@@ -124,37 +124,54 @@ func (g *Generator) Parse(dir string) error {
 		pkgFiles[file.Name.Name] = append(pkgFiles[file.Name.Name], file)
 	}
 
-	// process each package, the directory can have others next to the one with the enum, e.g. main of a tool
+	// the directory can have other packages next to the one with the enum, main of a tool for example. the enum is in
+	// the package with the matching constants, if there are several, in the one that also declares the type
+	var resolver *constResolver
 	for _, pkgName := range slices.Sorted(maps.Keys(pkgFiles)) {
 		files := pkgFiles[pkgName]
+		if !slices.ContainsFunc(files, g.hasConst) {
+			continue
+		}
 
 		// collect declarations of the whole package first, an enum const may reference a constant
 		// declared in another file and the underlying type may live in another file as well
-		resolver := newConstResolver()
+		pkgResolver := newConstResolver()
 		for _, file := range files {
-			resolver.addFile(file)
+			pkgResolver.addFile(file)
 		}
-		underlyingType, declared := resolver.types[g.Type]
-		if declared {
-			g.underlyingType, g.builtinType = underlyingType, resolver.builtinOf(g.Type)
-		}
-
-		found := len(g.values)
-		for _, file := range files {
-			if err := g.parseFile(file, resolver); err != nil {
-				return err
-			}
-		}
-		if declared || !g.typeDeclared && len(g.values) > found { // without the type, the constants tell the package
-			g.pkgName, g.typeDeclared = pkgName, declared
+		_, declared := pkgResolver.types[g.Type]
+		if resolver == nil || declared && !g.typeDeclared {
+			resolver, g.pkgName, g.typeDeclared = pkgResolver, pkgName, declared
 		}
 	}
-
-	if len(g.values) == 0 {
+	if resolver == nil {
 		return fmt.Errorf("no const values found for type %s", g.Type)
 	}
+	g.underlyingType, g.builtinType = resolver.types[g.Type], resolver.builtinOf(resolver.types[g.Type])
 
+	for _, file := range pkgFiles[g.pkgName] {
+		if err := g.parseFile(file, resolver); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// hasConst reports whether the file has a package level constant of the enum
+func (g *Generator) hasConst(file *ast.File) bool {
+	for _, d := range file.Decls {
+		decl, ok := d.(*ast.GenDecl)
+		if !ok || decl.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range decl.Specs {
+			vspec, ok := spec.(*ast.ValueSpec)
+			if ok && slices.ContainsFunc(vspec.Names, func(name *ast.Ident) bool { return strings.HasPrefix(name.Name, g.Type) }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // parseFile processes the package level constants of a single file, the generated code can't use the ones of a function
