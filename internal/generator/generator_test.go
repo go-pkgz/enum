@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"text/template"
@@ -597,6 +598,8 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 			"\nfunc fn() int {\n\ttype status string\n\tconst statusLocal = 7\n\treturn statusLocal\n}\n", pkg: "source"},
 		{name: "constants without a type", src: "package source\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive\n)\n",
 			path: "../out", pkg: "out", index: "int"},
+		{name: "constants without a type in the source directory", pkg: "source",
+			src: "package source\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive\n\tstatusLarge = 'A' + 1<<32\n)\n"},
 		{name: "source directory with a type of another package", src: "package source\n\nimport \"io/fs\"\n\ntype status fs.FileMode" + statuses,
 			path: "../src", pkg: "source"},
 	}
@@ -629,6 +632,53 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 			}
 			out, err := exec.Command("go", "vet", "../...").CombinedOutput()
 			require.NoError(t, err, string(out))
+		})
+	}
+}
+
+func TestGeneratorOutputChecksValues(t *testing.T) {
+	const active = "\n\nconst statusActive = "
+	otherOS := "windows"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	tests := []struct {
+		name, err string
+		files     map[string]string
+	}{
+		{name: "type of another package", err: "invalid argument: index", files: map[string]string{
+			"status.go": "package source\n\nimport \"io/fs\"\n\nconst statusUnknown fs.FileMode = 0" + active + "^statusUnknown\n"}},
+		{name: "smaller value in the file that is built", err: "invalid argument: index", files: map[string]string{
+			"a.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "1\n",
+			"b.go": "//go:build " + otherOS + "\n\npackage source" + active + "2\n"}},
+		{name: "larger value in the file that is built", err: "invalid argument: index", files: map[string]string{
+			"a.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "2\n",
+			"b.go": "//go:build " + otherOS + "\n\npackage source" + active + "1\n"}},
+		{name: "same value in the file that is built", files: map[string]string{
+			"a.go": "//go:build " + otherOS + "\n\npackage source" + active + "1\n",
+			"b.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "2\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module test\n\ngo 1.23\n"), 0o600))
+			for name, src := range tt.files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+			}
+			gen, err := New("status", dir)
+			require.NoError(t, err)
+			require.NoError(t, gen.Parse(dir))
+			require.NoError(t, gen.Generate())
+
+			cmd := exec.Command("go", "build", ".")
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			if tt.err == "" {
+				require.NoError(t, err, string(out))
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, string(out), tt.err)
 		})
 	}
 }
@@ -1700,6 +1750,38 @@ const (
 	// verify no aliases
 	assert.Nil(t, gen.values["statusActive"].aliases)
 	assert.Nil(t, gen.values["statusInactive"].aliases)
+}
+
+func TestGenerateWithNamesInDifferentCase(t *testing.T) {
+	generate := func(t *testing.T, first, second string) (dir string, err error) {
+		t.Helper()
+		dir = t.TempDir()
+		src := "package test\n\ntype status int\n\nconst (\n\t" + first + " status = iota\n\tstatusOther\n\t" + second + "\n)\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "test.go"), []byte(src), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module test\n\ngo 1.23\n"), 0o600))
+		gen, err := New("status", dir)
+		require.NoError(t, err)
+		require.NoError(t, gen.Parse(dir))
+		return dir, gen.Generate()
+	}
+
+	for _, names := range [][2]string{{"statusHttp", "statusHTTP"}, {"statusς", "statusΣ"}} {
+		t.Run(names[0]+" and "+names[1], func(t *testing.T) {
+			dir, err := generate(t, names[0], names[1])
+			first, second := min(names[0], names[1]), max(names[0], names[1])
+			require.EqualError(t, err, "names of "+first+" and "+second+" differ only in case")
+			assert.NoFileExists(t, filepath.Join(dir, "status_enum.go"))
+		})
+	}
+
+	t.Run("different keys for parsing", func(t *testing.T) {
+		dir, err := generate(t, "statusß", "statusẞ")
+		require.NoError(t, err)
+		cmd := exec.Command("go", "vet", ".")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+	})
 }
 
 func TestGenerateWithDuplicateAliases(t *testing.T) {
