@@ -347,6 +347,7 @@ func (g *Generator) Generate() error {
 		LowerCase      bool
 		GenerateGetter bool
 		UnderlyingType string
+		TypeDeclared   bool
 		InSource       bool
 		GenerateSQL    bool
 		GenerateBSON   bool
@@ -358,6 +359,7 @@ func (g *Generator) Generate() error {
 		LowerCase:      g.lowerCase,
 		GenerateGetter: g.generateGetter,
 		UnderlyingType: underlyingType,
+		TypeDeclared:   g.typeDeclared,
 		InSource:       inSource,
 		GenerateSQL:    g.generateSQL,
 		GenerateBSON:   g.generateBSON,

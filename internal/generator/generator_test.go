@@ -597,6 +597,8 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 			"\nfunc fn() int {\n\ttype status string\n\tconst statusLocal = 7\n\treturn statusLocal\n}\n", pkg: "source"},
 		{name: "constants without a type", src: "package source\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive\n)\n",
 			path: "../out", pkg: "out", index: "int"},
+		{name: "constants without a type in the source directory", pkg: "source",
+			src: "package source\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive\n\tstatusLarge = 'A' + 1<<32\n)\n"},
 		{name: "source directory with a type of another package", src: "package source\n\nimport \"io/fs\"\n\ntype status fs.FileMode" + statuses,
 			path: "../src", pkg: "source"},
 	}

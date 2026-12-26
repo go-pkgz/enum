@@ -206,10 +206,12 @@ func {{.Type | title}}Iter() func(yield func({{.Type | title}}) bool) {
 // for the original enum constants. They are intentionally placed in a var block
 // that is compiled away by the Go compiler.
 var _ = func() bool {
+    {{if .TypeDeclared -}}
     var _ {{.Type}} = {{if .UnderlyingType}}{{.Type}}(0){{else}}0{{end}}
+    {{end -}}
     {{range .Values -}}
     // This avoids "defined but not used" linter error for {{.PrivateName}}
-    var _ {{$.Type}} = {{.PrivateName}}
+    {{if $.TypeDeclared}}var _ {{$.Type}}{{else}}const _{{end}} = {{.PrivateName}}
     {{end -}}
     return true
 }()
