@@ -1702,6 +1702,38 @@ const (
 	assert.Nil(t, gen.values["statusInactive"].aliases)
 }
 
+func TestGenerateWithNamesInDifferentCase(t *testing.T) {
+	generate := func(t *testing.T, first, second string) (dir string, err error) {
+		t.Helper()
+		dir = t.TempDir()
+		src := "package test\n\ntype status int\n\nconst (\n\t" + first + " status = iota\n\tstatusOther\n\t" + second + "\n)\n"
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "test.go"), []byte(src), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module test\n\ngo 1.23\n"), 0o600))
+		gen, err := New("status", dir)
+		require.NoError(t, err)
+		require.NoError(t, gen.Parse(dir))
+		return dir, gen.Generate()
+	}
+
+	for _, names := range [][2]string{{"statusHttp", "statusHTTP"}, {"statusς", "statusΣ"}} {
+		t.Run(names[0]+" and "+names[1], func(t *testing.T) {
+			dir, err := generate(t, names[0], names[1])
+			first, second := min(names[0], names[1]), max(names[0], names[1])
+			require.EqualError(t, err, "names of "+first+" and "+second+" differ only in case")
+			assert.NoFileExists(t, filepath.Join(dir, "status_enum.go"))
+		})
+	}
+
+	t.Run("different keys for parsing", func(t *testing.T) {
+		dir, err := generate(t, "statusß", "statusẞ")
+		require.NoError(t, err)
+		cmd := exec.Command("go", "vet", ".")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+	})
+}
+
 func TestGenerateWithDuplicateAliases(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "test.go")

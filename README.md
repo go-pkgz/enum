@@ -202,6 +202,8 @@ s2, _ := ParseStatus("Active")   // works
 s3, _ := ParseStatus("ACTIVE")   // works
 ```
 
+Names that differ only in case, such as `statusHTTP` and `statusHttp`, cause generation to fail.
+
 ### Parsing Aliases
 
 You can define alternative string representations for enum values using inline comments with the `enum:alias=` directive. This is useful when you need to accept multiple input formats for the same value:

@@ -263,8 +263,8 @@ func (g *Generator) parseConstBlock(decl *ast.GenDecl, resolver *constResolver) 
 //   - exported variables for the values (e.g., StatusActive)
 //   - variables with all values and names
 func (g *Generator) Generate() error {
-	// validate aliases: no duplicates and no conflicts with canonical names
-	if err := g.validateAliases(); err != nil {
+	// validate names and aliases: no duplicates and no conflicts between them
+	if err := g.validateNames(); err != nil {
 		return err
 	}
 
@@ -459,19 +459,23 @@ func getFileNameForType(typeName string) string {
 	return strings.Join(words, "_") + "_enum.go"
 }
 
-// validateAliases checks for duplicate aliases and conflicts with canonical names
-func (g *Generator) validateAliases() error {
+// validateNames checks that canonical names and aliases are unique without regard to case, as parsing ignores it
+func (g *Generator) validateNames() error {
+	var errs []error
+
 	// collect all canonical names first (case-insensitive)
 	canonicalNames := make(map[string]string) // lowercase -> constant name
-	for name := range g.values {
-		nameWithoutPrefix := strings.TrimPrefix(name, g.Type)
-		canonicalNames[strings.ToLower(nameWithoutPrefix)] = name
+	for _, name := range slices.Sorted(maps.Keys(g.values)) {
+		// the same key as in the generated map, for some letters it differs from the plain lower case
+		lowerName := strings.ToLower(titleCaser.String(strings.TrimPrefix(name, g.Type)))
+		if existingName, ok := canonicalNames[lowerName]; ok {
+			errs = append(errs, fmt.Errorf("names of %s and %s differ only in case", existingName, name))
+		}
+		canonicalNames[lowerName] = name
 	}
 
 	// validate aliases
 	aliasToConst := make(map[string]string) // lowercase alias -> constant name
-	var errs []error
-
 	for name, cv := range g.values {
 		for _, alias := range cv.aliases {
 			lowerAlias := strings.ToLower(alias)
