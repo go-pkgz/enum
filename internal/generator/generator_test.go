@@ -2,6 +2,7 @@ package generator
 
 import (
 	"bytes"
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -584,7 +585,7 @@ func TestGeneratorSubdir(t *testing.T) {
 func TestGeneratorOutputCompiles(t *testing.T) {
 	const statuses = "\n\nconst (\n\tstatusUnknown status = iota\n\tstatusActive\n)\n"
 	tests := []struct {
-		name, src, path, pkg string
+		name, src, path, pkg, index string
 	}{
 		{name: "source directory", src: "package source\n\ntype status uint8" + statuses, path: "../src", pkg: "source"},
 		{name: "another directory", src: "package source\n\ntype status uint8" + statuses, path: "../out", pkg: "out"},
@@ -594,6 +595,10 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 		{name: "directory named with a keyword", src: "package source\n\ntype status uint8" + statuses, path: "../default", pkg: "enum"},
 		{name: "constant and type inside a function", src: "package source\n\ntype status uint8" + statuses +
 			"\nfunc fn() int {\n\ttype status string\n\tconst statusLocal = 7\n\treturn statusLocal\n}\n", pkg: "source"},
+		{name: "constants without a type", src: "package source\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive\n)\n",
+			path: "../out", pkg: "out", index: "int"},
+		{name: "source directory with a type of another package", src: "package source\n\nimport \"io/fs\"\n\ntype status fs.FileMode" + statuses,
+			path: "../src", pkg: "source"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -603,27 +608,76 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 			src := filepath.Join(dir, "src")
 			require.NoError(t, os.Mkdir(src, 0o700))
 			require.NoError(t, os.WriteFile(filepath.Join(src, "status.go"), []byte(tt.src), 0o600))
-			tool := "//go:build ignore\n\npackage main\n\nfunc main() {}\n"
-			if tt.path == "../out" { // in the source directory, a second package makes the package name random
-				require.NoError(t, os.WriteFile(filepath.Join(src, "tool.go"), []byte(tool), 0o600))
-			}
+			tool := "//go:build ignore\n\npackage main\n\nfunc main() {}\n" // a second package in the source directory
+			require.NoError(t, os.WriteFile(filepath.Join(src, "tool.go"), []byte(tool), 0o600))
 			t.Chdir(src)
 
-			gen, err := New("status", tt.path)
-			require.NoError(t, err)
-			gen.SetGenerateGetter(true)
-			require.NoError(t, gen.Parse("."))
-			require.NoError(t, gen.Generate())
+			for range 10 { // a map of packages has no fixed order
+				gen, err := New("status", tt.path)
+				require.NoError(t, err)
+				gen.SetGenerateGetter(true)
+				require.NoError(t, gen.Parse("."))
+				require.NoError(t, gen.Generate())
 
-			content, err := os.ReadFile(filepath.Join(tt.path, "status_enum.go"))
-			require.NoError(t, err)
-			if tt.path == "../out" {
-				assert.Contains(t, string(content), "Index() uint8 ")
+				content, err := os.ReadFile(filepath.Join(tt.path, "status_enum.go"))
+				require.NoError(t, err)
+				if tt.path == "../out" {
+					require.Contains(t, string(content), "Index() "+cmp.Or(tt.index, "uint8")+" ")
+				}
+				require.Contains(t, string(content), "\npackage "+tt.pkg+"\n")
+				require.NotContains(t, string(content), "StatusLocal")
 			}
-			assert.Contains(t, string(content), "\npackage "+tt.pkg+"\n")
-			assert.NotContains(t, string(content), "StatusLocal")
 			out, err := exec.Command("go", "vet", "../...").CombinedOutput()
 			require.NoError(t, err, string(out))
+		})
+	}
+}
+
+func TestGeneratorSourcePackage(t *testing.T) {
+	const constants = "\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive\n)\n"
+	tests := []struct {
+		name, src, other string
+	}{
+		{name: "constants before another package", src: "package source" + constants, other: "package zzz\n"},
+		{name: "constants after another package", src: "package source" + constants, other: "package aaa\n"},
+		{name: "type before constants of another package", src: "package source\n\ntype status uint8" + constants,
+			other: "package zzz\n\nconst statusOther = 5\n"},
+		{name: "type after constants of another package", src: "package source\n\ntype status uint8" + constants,
+			other: "package aaa\n\nconst statusOther = 5\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "status.go"), []byte(tt.src), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "other.go"), []byte(tt.other), 0o600))
+			for range 10 { // a map of packages has no fixed order
+				gen, err := New("status", "")
+				require.NoError(t, err)
+				require.NoError(t, gen.Parse(dir))
+				require.Equal(t, "source", gen.pkgName)
+			}
+		})
+	}
+}
+
+func TestGeneratorUnresolvedType(t *testing.T) {
+	const constants = "\n\nconst modeNone mode = 0\n\nconst modeAll = ^modeNone\n"
+	for name, src := range map[string]string{
+		"type of another package":  "package source\n\nimport \"io/fs\"\n\ntype mode fs.FileMode" + constants,
+		"through a declared type":  "package source\n\nimport \"io/fs\"\n\ntype base fs.FileMode\n\ntype mode base" + constants,
+		"alias of another package": "package source\n\nimport \"io/fs\"\n\ntype mode = fs.FileMode" + constants,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, out := t.TempDir(), filepath.Join(t.TempDir(), "out")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "mode.go"), []byte(src), 0o600))
+			tool := "//go:build ignore\n\npackage main\n\ntype mode uint8\n\nfunc main() {}\n" // the type of another package
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "tool.go"), []byte(tool), 0o600))
+			gen, err := New("mode", out)
+			require.NoError(t, err)
+			require.NoError(t, gen.Parse(dir))
+			require.EqualError(t, gen.Generate(), "can't generate mode in another directory, its type doesn't resolve to a builtin type "+
+				"within package source")
+			assert.NoDirExists(t, out)
 		})
 	}
 }

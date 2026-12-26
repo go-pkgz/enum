@@ -12,8 +12,10 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -31,10 +33,11 @@ type Generator struct {
 	Type           string                 // the private type name (e.g., "status")
 	Path           string                 // output directory path
 	values         map[string]*constValue // const values found with metadata
-	pkgName        string                 // package name from source file
+	pkgName        string                 // name of the package with the enum
 	srcDir         string                 // source directory
 	lowerCase      bool                   // use lower case for string representations
 	generateGetter bool                   // generate getter methods for enum values
+	typeDeclared   bool                   // the type is declared, not only its constants
 	underlyingType string                 // underlying type (e.g., "uint8", "int", etc.)
 	builtinType    string                 // the same, with a type declared by the source package replaced by its builtin type
 	generateSQL    bool                   // generate SQL interfaces and imports
@@ -121,25 +124,29 @@ func (g *Generator) Parse(dir string) error {
 		pkgFiles[file.Name.Name] = append(pkgFiles[file.Name.Name], file)
 	}
 
-	// process each package
-	for pkgName, files := range pkgFiles {
-		g.pkgName = pkgName
+	// process each package, the directory can have others next to the one with the enum, e.g. main of a tool
+	for _, pkgName := range slices.Sorted(maps.Keys(pkgFiles)) {
+		files := pkgFiles[pkgName]
 
 		// collect declarations of the whole package first, an enum const may reference a constant
 		// declared in another file and the underlying type may live in another file as well
 		resolver := newConstResolver()
 		for _, file := range files {
 			resolver.addFile(file)
-			g.extractUnderlyingType(file)
 		}
-		if typ := resolver.builtinOf(g.Type); typ != "" { // another package in the same directory doesn't have the type
-			g.builtinType = typ
+		underlyingType, declared := resolver.types[g.Type]
+		if declared {
+			g.underlyingType, g.builtinType = underlyingType, resolver.builtinOf(g.Type)
 		}
 
+		found := len(g.values)
 		for _, file := range files {
 			if err := g.parseFile(file, resolver); err != nil {
 				return err
 			}
+		}
+		if declared || !g.typeDeclared && len(g.values) > found { // without the type, the constants tell the package
+			g.pkgName, g.typeDeclared = pkgName, declared
 		}
 	}
 
@@ -160,22 +167,6 @@ func (g *Generator) parseFile(file *ast.File, resolver *constResolver) error {
 		}
 	}
 	return nil
-}
-
-// extractUnderlyingType finds the type declaration and extracts its underlying type
-func (g *Generator) extractUnderlyingType(file *ast.File) {
-	for _, d := range file.Decls {
-		if decl, ok := d.(*ast.GenDecl); ok && decl.Tok == token.TYPE {
-			for _, spec := range decl.Specs {
-				if tspec, ok := spec.(*ast.TypeSpec); ok && tspec.Name.Name == g.Type {
-					// found our type, extract the underlying type
-					if ident, ok := unparen(tspec.Type).(*ast.Ident); ok {
-						g.underlyingType = ident.Name
-					}
-				}
-			}
-		}
-	}
 }
 
 // parseConstBlock extracts enum values from a const block. a spec without an expression repeats the
@@ -318,6 +309,10 @@ func (g *Generator) Generate() error {
 	// determine output package name: use directory name if it is not the source directory
 	pkgName, underlyingType, inSource := g.pkgName, g.underlyingType, g.inSource()
 	if !inSource {
+		if g.typeDeclared && g.builtinType == "" {
+			return fmt.Errorf("can't generate %s in another directory, its type doesn't resolve to a builtin type "+
+				"within package %s", g.Type, g.pkgName)
+		}
 		underlyingType = g.builtinType
 		pkgName = "enum"                                                                            // for a directory with a name that is not valid for a package
 		if dir, err := filepath.Abs(g.Path); err == nil && token.IsIdentifier(filepath.Base(dir)) { // the path can end with ..

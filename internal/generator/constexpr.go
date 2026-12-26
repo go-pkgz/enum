@@ -69,7 +69,7 @@ type constDecl struct {
 // at package level so enum values can refer to them.
 type constResolver struct {
 	decls     map[string]constDecl  // constant name to its defining expression
-	types     map[string]string     // declared type name to the type it is defined as
+	types     map[string]string     // declared type name to the type it is defined as, empty if it is not a plain name
 	cache     map[string]typedValue // already resolved constants
 	resolving map[string]struct{}   // names being resolved, to detect reference cycles
 }
@@ -102,6 +102,8 @@ func (r *constResolver) addFile(file *ast.File) {
 				}
 				if ident, ok := unparen(tspec.Type).(*ast.Ident); ok {
 					r.types[tspec.Name.Name] = ident.Name
+				} else if _, ok := r.types[tspec.Name.Name]; !ok { // another file may declare it for another platform
+					r.types[tspec.Name.Name] = ""
 				}
 			}
 		case token.CONST:
