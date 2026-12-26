@@ -51,6 +51,7 @@ type Generator struct {
 type constValue struct {
 	value   constant.Value // the exact numeric value
 	guess   bool           // the value depends on a type that is not known
+	ownType bool           // has a type, but isn't declared with the type of the enum, so the two can differ
 	pos     token.Pos      // source position for ordering
 	aliases []string       // aliases from comment annotation
 	comment string         // free-text doc comment (enum: directives excluded)
@@ -63,6 +64,7 @@ type Value struct {
 	Name        string   // e.g., "Active"
 	Index       string   // enum value, rendered as a go integer literal
 	Guess       bool     // the value depends on a type that is not known, the generated code compares it with the constant
+	OwnType     bool     // the constant can have another type than the enum, like uint8 in "statusActive = uint8(1)"
 	Aliases     []string // e.g., ["rw", "read-write"] from // enum:alias=rw,read-write
 	Comment     string   // doc comment for the generated public variable
 }
@@ -176,6 +178,7 @@ func (g *Generator) collectValues(resolver *constResolver) error {
 		g.values[name] = &constValue{
 			value:   v.value,
 			guess:   v.guess,
+			ownType: d.typ != g.Type && v.typ != "",
 			pos:     d.ident.Pos(),
 			aliases: parseAliasComment(d.spec.Comment),
 			comment: comment,
@@ -244,6 +247,7 @@ func (g *Generator) Generate() error {
 			Name:        titleCaser.String(nameWithoutPrefix),
 			Index:       e.cv.value.ExactString(),
 			Guess:       e.cv.guess,
+			OwnType:     e.cv.ownType,
 			Aliases:     e.cv.aliases,
 			Comment:     e.cv.comment,
 		})
@@ -251,7 +255,11 @@ func (g *Generator) Generate() error {
 
 	// determine output package name: use directory name if it is not the source directory
 	pkgName, underlyingType, inSource := g.pkgName, g.underlyingType, g.inSource()
-	if !inSource {
+	if inSource {
+		if err := g.validateImports(); err != nil {
+			return err
+		}
+	} else {
 		if g.typeDeclared && g.builtinType == "" {
 			return fmt.Errorf("can't generate %s in another directory, its type doesn't resolve to a builtin type "+
 				"within package %s", g.Type, g.pkgName)
@@ -425,6 +433,28 @@ func (g *Generator) validateNames() error {
 	return errors.Join(errs...)
 }
 
+// validateImports checks that the type and the constants of the enum don't have the name of a package the generated
+// file imports. Go allows no such import in their package.
+func (g *Generator) validateImports() error {
+	imports := []string{"fmt", "strings"}
+	if g.generateSQL {
+		imports = append(imports, "driver")
+	}
+	if g.generateBSON {
+		imports = append(imports, "bson", "bsontype")
+	}
+	if g.generateYAML {
+		imports = append(imports, "yaml")
+	}
+	for _, name := range imports {
+		if _, isConst := g.values[name]; isConst || g.typeDeclared && g.Type == name {
+			return fmt.Errorf("%s is the name of a package the generated code imports, rename it or generate into "+
+				"another directory", name)
+		}
+	}
+	return nil
+}
+
 // validateGetter checks that the values are unique, otherwise a getter by value has no single result
 func (g *Generator) validateGetter() error {
 	if !g.generateGetter {
@@ -475,8 +505,12 @@ func parseAliasComment(comment *ast.CommentGroup) []string {
 // blockStar matches the decoration of a block comment, the second star of /** and the star that starts a further line
 var blockStar = regexp.MustCompile(`(?m)\A\*|\n\s*\*(?:[ \t]|$)`)
 
+// directive matches a comment that is an instruction to a tool, such as //go:generate or //nolint. These are the
+// comments Go leaves out of the documentation, and a nolint without a linter, to which gofmt can add a space.
+var directive = regexp.MustCompile(`^//(?:line |extern |export |[a-z0-9]+:[a-z0-9]| ?nolint\b)`)
+
 // parseDocComment extracts free-text documentation from a comment group,
-// skipping any lines that are enum: directives (e.g., enum:alias=...).
+// skipping any lines that are enum: directives (e.g., enum:alias=...) and directives of other tools.
 // Multiple non-directive lines are joined with a single space.
 func parseDocComment(comment *ast.CommentGroup) string {
 	if comment == nil {
@@ -484,6 +518,9 @@ func parseDocComment(comment *ast.CommentGroup) string {
 	}
 	parts := make([]string, 0, len(comment.List))
 	for _, c := range comment.List {
+		if directive.MatchString(c.Text) {
+			continue
+		}
 		text := strings.TrimPrefix(c.Text, "//")
 		if block, ok := strings.CutPrefix(c.Text, "/*"); ok {
 			text = blockStar.ReplaceAllString(strings.TrimSuffix(block, "*/"), "\n")
@@ -502,6 +539,7 @@ func parseDocComment(comment *ast.CommentGroup) string {
 var funcMap = template.FuncMap{
 	"title":   titleCaser.String,
 	"ToLower": strings.ToLower,
+	"escape":  strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace, // for the text between the quotes of a string literal
 }
 
 //go:embed enum.go.tmpl
