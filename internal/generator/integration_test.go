@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"bytes"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-pkgz/enum/internal/generator/testdata/integration"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
@@ -17,46 +19,41 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// TestGenerateEnumWithAllFeatures generates an enum with all features and verifies the output
-func TestGenerateEnumWithAllFeatures(t *testing.T) {
-	// use the testdata/integration directory
-	testDir := "testdata/integration"
+// TestGeneratedFiles compares fresh output with the four committed files.
+func TestGeneratedFiles(t *testing.T) {
+	const (
+		fixtures = "testdata/integration"
+		examples = "../../_examples/status"
+	)
+	tests := []struct {
+		dir, source, typeName, output string
+		lower, getter, bson, yaml     bool
+	}{
+		{dir: fixtures, source: "status.go", typeName: "status", output: "status_enum.go", lower: true, bson: true, yaml: true},
+		{dir: fixtures, source: "priority.go", typeName: "priority", output: "priority_enum.go", bson: true, yaml: true},
+		{dir: examples, source: "status.go", typeName: "status", output: "status_enum.go", lower: true},
+		{dir: examples, source: "status.go", typeName: "jobStatus", output: "job_status_enum.go", lower: true, getter: true},
+	}
+	for _, tt := range tests {
+		t.Run(filepath.Base(tt.dir)+"/"+tt.typeName, func(t *testing.T) {
+			src, err := os.ReadFile(filepath.Join(tt.dir, tt.source))
+			require.NoError(t, err)
+			gen, err := parseSrc(t, tt.typeName, string(src))
+			require.NoError(t, err)
+			gen.SetGenerateSQL(true)
+			gen.SetLowerCase(tt.lower)
+			gen.SetGenerateGetter(tt.getter)
+			gen.SetGenerateBSON(tt.bson)
+			gen.SetGenerateYAML(tt.yaml)
+			require.NoError(t, gen.Generate())
 
-	// ensure status.go exists
-	statusFile := filepath.Join(testDir, "status.go")
-	require.FileExists(t, statusFile, "testdata/integration/status.go should exist")
-
-	// generate with all features
-	gen, err := New("status", testDir)
-	require.NoError(t, err)
-	gen.SetLowerCase(true)
-	gen.SetGenerateBSON(true)
-	gen.SetGenerateSQL(true)
-	gen.SetGenerateYAML(true)
-
-	err = gen.Parse(testDir)
-	require.NoError(t, err)
-
-	err = gen.Generate()
-	require.NoError(t, err)
-
-	// verify generated file exists and contains expected methods
-	content, err := os.ReadFile(filepath.Join(testDir, "status_enum.go"))
-	require.NoError(t, err)
-
-	// verify all features are present
-	assert.Contains(t, string(content), "String() string")
-	assert.Contains(t, string(content), "ParseStatus(")
-	assert.Contains(t, string(content), "MarshalText()")
-	assert.Contains(t, string(content), "UnmarshalText(")
-	assert.Contains(t, string(content), "MarshalBSONValue()")
-	assert.Contains(t, string(content), "UnmarshalBSONValue(")
-	assert.Contains(t, string(content), "Value() (driver.Value")
-	assert.Contains(t, string(content), "Scan(value interface{})")
-	assert.Contains(t, string(content), "MarshalYAML()")
-	assert.Contains(t, string(content), "UnmarshalYAML(")
-
-	// don't cleanup - we need the generated file for integration tests
+			want, err := os.ReadFile(filepath.Join(tt.dir, tt.output))
+			require.NoError(t, err)
+			got, err := os.ReadFile(filepath.Join(gen.Path, tt.output))
+			require.NoError(t, err)
+			require.Equal(t, string(want), string(got))
+		})
+	}
 }
 
 // TestMongoDBIntegration verifies the generated BSON code, without MongoDB
@@ -64,192 +61,70 @@ func TestMongoDBIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
-
-	// check if MongoDB is available
 	if os.Getenv("SKIP_MONGO_TEST") != "" {
 		t.Skip("skipping MongoDB test")
 	}
 
-	// first generate the enum
-	testDir := t.TempDir()
-	setupTestEnum(t, testDir)
-
-	// import and use testutils for MongoDB container
-	// this would normally use the generated enum, but since we can't dynamically import,
-	// we test the generated code structure instead
-	content, err := os.ReadFile(filepath.Join(testDir, "status_enum.go"))
-	require.NoError(t, err)
-
-	// verify BSON marshaling code is correct
-	assert.Contains(t, string(content), "func (e Status) MarshalBSONValue() (bsontype.Type, []byte, error)")
-	assert.Contains(t, string(content), "return bson.MarshalValue(e.String())")
-	assert.Contains(t, string(content), "func (e *Status) UnmarshalBSONValue(t bsontype.Type, data []byte) error")
-
-	// test BSON marshaling with actual BSON package (without MongoDB)
-	type TestDoc struct {
-		Value string `bson:"value"`
+	type doc struct {
+		Status integration.Status `bson:"status"`
 	}
-
-	doc := TestDoc{Value: "active"}
-	data, err := bson.Marshal(doc)
+	want := doc{Status: integration.StatusActive}
+	data, err := bson.Marshal(want)
 	require.NoError(t, err)
+	status, ok := bson.Raw(data).Lookup("status").StringValueOK()
+	require.True(t, ok, "status should be stored as a BSON string")
+	assert.Equal(t, "active", status)
 
-	var decoded TestDoc
-	err = bson.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-	assert.Equal(t, "active", decoded.Value)
+	var got doc
+	require.NoError(t, bson.Unmarshal(data, &got))
+	assert.Equal(t, want, got)
 }
 
 // TestSQLIntegration tests SQL operations with SQLite
 func TestSQLIntegration(t *testing.T) {
-	// generate enum first
-	testDir := t.TempDir()
-	setupTestEnum(t, testDir)
-
-	// verify SQL code is generated
-	content, err := os.ReadFile(filepath.Join(testDir, "status_enum.go"))
-	require.NoError(t, err)
-
-	assert.Contains(t, string(content), "func (e Status) Value() (driver.Value, error)")
-	assert.Contains(t, string(content), "func (e *Status) Scan(value interface{}) error")
-
-	// test with actual SQLite
 	db, err := sql.Open("sqlite", ":memory:")
 	require.NoError(t, err)
 	defer db.Close()
 
-	// create table
-	_, err = db.Exec(`
-		CREATE TABLE test_table (
-			id INTEGER PRIMARY KEY,
-			status TEXT,
-			name TEXT
-		)
-	`)
-	require.NoError(t, err)
+	var status integration.Status
+	var priority integration.Priority
+	row := db.QueryRow("SELECT ?, ?", integration.StatusActive, integration.PriorityHigh)
+	require.NoError(t, row.Scan(&status, &priority))
+	assert.Equal(t, integration.StatusActive, status)
+	assert.Equal(t, integration.PriorityHigh, priority)
 
-	// test string storage and retrieval
-	testCases := []struct {
-		status string
-		name   string
-	}{
-		{"active", "Test Active"},
-		{"inactive", "Test Inactive"},
-		{"blocked", "Test Blocked"},
-		{"unknown", "Test Unknown"},
-	}
+	var stored string
+	require.NoError(t, db.QueryRow("SELECT ?", integration.PriorityHigh).Scan(&stored))
+	assert.Equal(t, "High", stored)
 
-	for i, tc := range testCases {
-		_, err = db.Exec("INSERT INTO test_table (id, status, name) VALUES (?, ?, ?)",
-			i+1, tc.status, tc.name)
-		require.NoError(t, err)
-
-		var status, name string
-		row := db.QueryRow("SELECT status, name FROM test_table WHERE id = ?", i+1)
-		err = row.Scan(&status, &name)
-		require.NoError(t, err)
-
-		assert.Equal(t, tc.status, status)
-		assert.Equal(t, tc.name, name)
-	}
-
-	// test NULL handling
-	_, err = db.Exec("INSERT INTO test_table (id, status, name) VALUES (?, NULL, ?)",
-		999, "NULL Test")
-	require.NoError(t, err)
-
-	var nullStatus sql.NullString
-	var name string
-	row := db.QueryRow("SELECT status, name FROM test_table WHERE id = ?", 999)
-	err = row.Scan(&nullStatus, &name)
-	require.NoError(t, err)
-
-	assert.False(t, nullStatus.Valid)
-	assert.Equal(t, "NULL Test", name)
+	// priority starts at -1, so NULL must select the second entry
+	require.NoError(t, db.QueryRow("SELECT NULL, NULL").Scan(&status, &priority))
+	assert.Equal(t, integration.StatusUnknown, status)
+	assert.Equal(t, integration.PriorityLow, priority)
 }
 
 // TestYAMLIntegration tests YAML marshaling
 func TestYAMLIntegration(t *testing.T) {
-	// generate enum first
-	testDir := t.TempDir()
-	setupTestEnum(t, testDir)
-
-	// verify YAML code is generated
-	content, err := os.ReadFile(filepath.Join(testDir, "status_enum.go"))
+	data, err := yaml.Marshal(integration.StatusActive)
 	require.NoError(t, err)
+	assert.Equal(t, "active\n", string(data))
 
-	assert.Contains(t, string(content), "func (e Status) MarshalYAML() (any, error)")
-	assert.Contains(t, string(content), "func (e *Status) UnmarshalYAML(value *yaml.Node) error")
-
-	// test YAML operations
-	type Config struct {
-		Name   string `yaml:"name"`
-		Status string `yaml:"status"`
-		Count  int    `yaml:"count"`
-	}
-
-	cfg := Config{
-		Name:   "test config",
-		Status: "active",
-		Count:  42,
-	}
-
-	// marshal
-	data, err := yaml.Marshal(cfg)
-	require.NoError(t, err)
-	assert.Contains(t, string(data), "status: active")
-
-	// unmarshal
-	var decoded Config
-	err = yaml.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-	assert.Equal(t, cfg, decoded)
-
-	// test error cases
-	invalidYAML := []byte("status: not_a_valid_status")
-	var badConfig Config
-	err = yaml.Unmarshal(invalidYAML, &badConfig)
-	// this should succeed as it's just a string field
-	require.NoError(t, err)
-	assert.Equal(t, "not_a_valid_status", badConfig.Status)
+	var status integration.Status
+	require.NoError(t, yaml.Unmarshal(data, &status))
+	assert.Equal(t, integration.StatusActive, status)
+	require.ErrorContains(t, yaml.Unmarshal([]byte("not_a_valid_status"), &status), "invalid status")
 }
 
 // TestJSONIntegration tests JSON marshaling via TextMarshaler
 func TestJSONIntegration(t *testing.T) {
-	// generate enum first
-	testDir := t.TempDir()
-	setupTestEnum(t, testDir)
-
-	// verify TextMarshaler code is generated
-	content, err := os.ReadFile(filepath.Join(testDir, "status_enum.go"))
+	data, err := json.Marshal(integration.PriorityHigh)
 	require.NoError(t, err)
+	assert.Equal(t, `"High"`, string(data))
 
-	assert.Contains(t, string(content), "func (e Status) MarshalText() ([]byte, error)")
-	assert.Contains(t, string(content), "func (e *Status) UnmarshalText(text []byte) error")
-
-	// test JSON operations
-	type Response struct {
-		Status string   `json:"status"`
-		Count  int      `json:"count"`
-		Items  []string `json:"items"`
-	}
-
-	resp := Response{
-		Status: "active",
-		Count:  3,
-		Items:  []string{"a", "b", "c"},
-	}
-
-	// marshal
-	data, err := json.Marshal(resp)
-	require.NoError(t, err)
-	assert.Contains(t, string(data), `"status":"active"`)
-
-	// unmarshal
-	var decoded Response
-	err = json.Unmarshal(data, &decoded)
-	require.NoError(t, err)
-	assert.Equal(t, resp, decoded)
+	var priority integration.Priority
+	require.NoError(t, json.Unmarshal(data, &priority))
+	assert.Equal(t, integration.PriorityHigh, priority)
+	require.ErrorContains(t, json.Unmarshal([]byte(`"not_a_priority"`), &priority), "invalid priority")
 }
 
 // TestEnumGeneration tests various enum generation scenarios
@@ -459,6 +334,8 @@ require (
 	// 5. Copy test file from testdata
 	testContent, err := os.ReadFile("testdata/integration/enum_test.go")
 	require.NoError(t, err)
+	// only the temporary module depends on testutils/containers
+	testContent = bytes.TrimPrefix(testContent, []byte("//go:build ignore"))
 	err = os.WriteFile(filepath.Join(pkgDir, "enum_test.go"), testContent, 0o644)
 	require.NoError(t, err)
 
@@ -638,39 +515,6 @@ type empty int
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no const values found")
 	})
-}
-
-// setupTestEnum creates a test enum in the given directory
-func setupTestEnum(t *testing.T, dir string) {
-	t.Helper()
-
-	enumFile := filepath.Join(dir, "status.go")
-	err := os.WriteFile(enumFile, []byte(`package test
-
-type status uint8
-
-const (
-	statusUnknown status = iota
-	statusActive
-	statusInactive
-	statusBlocked
-	statusDeleted
-)
-`), 0o644)
-	require.NoError(t, err)
-
-	gen, err := New("status", dir)
-	require.NoError(t, err)
-	gen.SetLowerCase(true)
-	gen.SetGenerateBSON(true)
-	gen.SetGenerateSQL(true)
-	gen.SetGenerateYAML(true)
-
-	err = gen.Parse(dir)
-	require.NoError(t, err)
-
-	err = gen.Generate()
-	require.NoError(t, err)
 }
 
 // NullableEnum wraps an enum for SQL NULL support
