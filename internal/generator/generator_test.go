@@ -675,6 +675,18 @@ func TestGeneratorOutputChecksValues(t *testing.T) {
 		{name: "same value in the file that is built", files: map[string]string{
 			"a.go": "//go:build " + otherOS + "\n\npackage source" + active + "1\n",
 			"b.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "2\n"}},
+		{name: "smaller typed value in the file that is built", err: "overflows", files: map[string]string{
+			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(1)\n",
+			"b.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(2)\n",
+			"status.go": "package source\n\ntype status uint8\n"}},
+		{name: "larger typed value in the file that is built", err: "invalid argument: index", files: map[string]string{
+			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(2)\n",
+			"b.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(1)\n",
+			"status.go": "package source\n\ntype status uint8\n"}},
+		{name: "same typed value in the file that is built", files: map[string]string{
+			"a.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(1)\n",
+			"b.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(2)\n",
+			"status.go": "package source\n\ntype status uint8\n"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -718,8 +730,8 @@ const (
 	require.NoError(t, err)
 	assert.NotContains(t, string(content), "int(modeNone")
 	assert.NotContains(t, string(content), "int(modeRead")
-	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(modeAll-(-1))]")
-	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(modeOther-(-2))]")
+	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(mode(modeAll)-(-1))]")
+	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(mode(modeOther)-(-2))]")
 }
 
 func TestGeneratorSourcePackage(t *testing.T) {
@@ -1996,6 +2008,7 @@ func TestGenerateNameOfImport(t *testing.T) {
 		{name: "yaml with yaml", typeName: "yaml", src: declared("yaml"), option: yaml, taken: "yaml"},
 		{name: "constant", typeName: "str", src: "package test\ntype str int\nconst strings str = 1\n", taken: "strings"},
 		{name: "driver without sql", typeName: "driver", src: declared("driver")},
+		{name: "yaml without yaml", typeName: "yaml", src: declared("yaml")},
 		{name: "bson with sql and yaml", typeName: "bson", src: declared("bson"), option: func(g *Generator) { sql(g); yaml(g) }},
 		{name: "type not declared", typeName: "fmt", src: "package test\nconst fmtA = 1\n"},
 	}
@@ -2017,6 +2030,19 @@ func TestGenerateNameOfImport(t *testing.T) {
 			gen.Path = t.TempDir()
 			require.NoError(t, gen.Generate(), "another directory")
 		})
+	}
+}
+
+func TestGenerateUseOfConstants(t *testing.T) {
+	gen, err := parseSrc(t, "status", "package test\ntype status uint8\nconst (\n\tstatusA = 1\n\tstatusB status = 2\n"+
+		"\tstatusC = uint8(3)\n\tstatusD = status(4)\n)\n")
+	require.NoError(t, err)
+	require.NoError(t, gen.Generate())
+	content, err := os.ReadFile(filepath.Join(gen.Path, "status_enum.go"))
+	require.NoError(t, err)
+	for _, line := range []string{"var _ status = statusA", "var _ status = statusB",
+		"var _ = [1]struct{}{}[int(status(statusC)-(3))]", "var _ = [1]struct{}{}[int(status(statusD)-(4))]"} {
+		assert.Contains(t, string(content), line+"\n")
 	}
 }
 
