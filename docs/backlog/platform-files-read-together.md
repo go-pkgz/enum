@@ -9,6 +9,10 @@ added: 2026-12-26
 `s_darwin.go` and `statusOK = 2` in `s_windows.go`, the last file by name wins, so on macOS
 `StatusOK.Index()` is 2 while the constant is 1.
 
+A type can differ the same way. With `type bits fs.FileMode` in `b_darwin.go` and `type bits uint16` in
+`b_windows.go`, `const none bits = 0` and `const statusAll = status(^none)` give 65535 on macOS, where Go
+has 4294967295. The resolver keeps the builtin type, so the generated file does not compare the value.
+
 One generated file can't hold both values. Fix: return an error when the same constant has two different
-values in the package. Reading only the files of the current platform would make the output depend on where
-it is generated.
+values in the package, or when a type used by an enum value has two different definitions. Reading only the
+files of the current platform would make the output depend on where it is generated.
