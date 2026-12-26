@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"text/template"
@@ -631,6 +632,53 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 			}
 			out, err := exec.Command("go", "vet", "../...").CombinedOutput()
 			require.NoError(t, err, string(out))
+		})
+	}
+}
+
+func TestGeneratorOutputChecksValues(t *testing.T) {
+	const active = "\n\nconst statusActive = "
+	otherOS := "windows"
+	if runtime.GOOS == otherOS {
+		otherOS = "linux"
+	}
+	tests := []struct {
+		name, err string
+		files     map[string]string
+	}{
+		{name: "type of another package", err: "invalid argument: index", files: map[string]string{
+			"status.go": "package source\n\nimport \"io/fs\"\n\nconst statusUnknown fs.FileMode = 0" + active + "^statusUnknown\n"}},
+		{name: "smaller value in the file that is built", err: "invalid argument: index", files: map[string]string{
+			"a.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "1\n",
+			"b.go": "//go:build " + otherOS + "\n\npackage source" + active + "2\n"}},
+		{name: "larger value in the file that is built", err: "invalid argument: index", files: map[string]string{
+			"a.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "2\n",
+			"b.go": "//go:build " + otherOS + "\n\npackage source" + active + "1\n"}},
+		{name: "same value in the file that is built", files: map[string]string{
+			"a.go": "//go:build " + otherOS + "\n\npackage source" + active + "1\n",
+			"b.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "2\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module test\n\ngo 1.23\n"), 0o600))
+			for name, src := range tt.files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+			}
+			gen, err := New("status", dir)
+			require.NoError(t, err)
+			require.NoError(t, gen.Parse(dir))
+			require.NoError(t, gen.Generate())
+
+			cmd := exec.Command("go", "build", ".")
+			cmd.Dir = dir
+			out, err := cmd.CombinedOutput()
+			if tt.err == "" {
+				require.NoError(t, err, string(out))
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, string(out), tt.err)
 		})
 	}
 }

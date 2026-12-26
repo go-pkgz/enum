@@ -211,7 +211,12 @@ var _ = func() bool {
     {{end -}}
     {{range .Values -}}
     // This avoids "defined but not used" linter error for {{.PrivateName}}
-    {{if $.TypeDeclared}}var _ {{$.Type}}{{else}}const _{{end}} = {{.PrivateName}}
+    {{if $.TypeDeclared -}}
+    var _ {{$.Type}} = {{.PrivateName}}
+    {{else -}}
+    // and does not compile if its value differs from the generated one
+    var _ = [1]struct{}{}[int({{.PrivateName}})-({{.Index}})]
+    {{end -}}
     {{end -}}
     return true
 }()
