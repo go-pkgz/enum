@@ -16,6 +16,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -471,6 +472,9 @@ func parseAliasComment(comment *ast.CommentGroup) []string {
 	return nil
 }
 
+// blockStar matches the decoration of a block comment, the second star of /** and the star that starts a further line
+var blockStar = regexp.MustCompile(`(?m)\A\*|\n\s*\*(?:[ \t]|$)`)
+
 // parseDocComment extracts free-text documentation from a comment group,
 // skipping any lines that are enum: directives (e.g., enum:alias=...).
 // Multiple non-directive lines are joined with a single space.
@@ -480,11 +484,17 @@ func parseDocComment(comment *ast.CommentGroup) string {
 	}
 	parts := make([]string, 0, len(comment.List))
 	for _, c := range comment.List {
-		text := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
-		if text == "" || strings.HasPrefix(text, "enum:") {
-			continue
+		text := strings.TrimPrefix(c.Text, "//")
+		if block, ok := strings.CutPrefix(c.Text, "/*"); ok {
+			text = blockStar.ReplaceAllString(strings.TrimSuffix(block, "*/"), "\n")
 		}
-		parts = append(parts, text)
+		for line := range strings.Lines(text) {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "enum:") {
+				continue
+			}
+			parts = append(parts, line)
+		}
 	}
 	return strings.Join(parts, " ")
 }

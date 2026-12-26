@@ -1659,7 +1659,7 @@ func TestParseAliasComment(t *testing.T) {
 func TestParseDocComment(t *testing.T) {
 	tests := []struct {
 		name     string
-		comments []string // each string is one // comment line
+		comments []string
 		expected string
 	}{
 		{
@@ -1707,6 +1707,41 @@ func TestParseDocComment(t *testing.T) {
 			comments: []string{"// enum:alias=rw", "// Read-Write access level"},
 			expected: "Read-Write access level",
 		},
+		{
+			name:     "single-line block comment",
+			comments: []string{"/* Should be first */"},
+			expected: "Should be first",
+		},
+		{
+			name:     "multi-line block comment joined with space",
+			comments: []string{"/*\n\tFirst line\n\n\tsecond line\n*/"},
+			expected: "First line second line",
+		},
+		{
+			name:     "directive line of a block comment filtered",
+			comments: []string{"/* My description\n\tenum:alias=a,b */"},
+			expected: "My description",
+		},
+		{
+			name:     "stars before the lines of a block comment removed",
+			comments: []string{"/**\n\t * First line\n\t *\n\t * enum:alias=a\n\t * *second* line\n\t */"},
+			expected: "First line *second* line",
+		},
+		{
+			name:     "star in a single-line block comment kept",
+			comments: []string{"/* * matches all */"},
+			expected: "* matches all",
+		},
+		{
+			name:     "star of a line comment kept",
+			comments: []string{"// * First line"},
+			expected: "* First line",
+		},
+		{
+			name:     "empty block comment",
+			comments: []string{"/**/"},
+			expected: "",
+		},
 	}
 
 	for _, tt := range tests {
@@ -1723,6 +1758,27 @@ func TestParseDocComment(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+// a line break of a block comment made generation fail
+func TestGenerateMultiLineBlockComment(t *testing.T) {
+	gen, err := parseSrc(t, "status", `package test
+type status int
+const (
+	/* the first
+	   status */
+	statusA status = iota
+	statusB /* the second
+	           status */
+)
+`)
+	require.NoError(t, err)
+	require.NoError(t, gen.Generate())
+
+	content, err := os.ReadFile(filepath.Join(gen.Path, "status_enum.go"))
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "\t// the first status\n\tStatusA = ")
+	assert.Contains(t, string(content), "\t// the second status\n\tStatusB = ")
 }
 
 func TestParseWithAliases(t *testing.T) {
