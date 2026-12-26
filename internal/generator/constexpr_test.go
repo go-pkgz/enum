@@ -537,16 +537,27 @@ const (
 
 func TestParseUntypedValueOutOfRange(t *testing.T) {
 	// a constant without a type of its own still has to fit the underlying type of the enum
-	src := `package test
-type small int8
-const (
-	smallA small = 100
-	smallB       = 200
-)
-`
-	_, err := parseSrc(t, "small", src)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "const smallB: value 200 overflows int8")
+	for name, typ := range map[string]string{
+		"builtin type":            "type small int8",
+		"through a declared type": "type base int8\ntype small base",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseSrc(t, "small", "package test\n"+typ+"\nconst (\n\tsmallA small = 100\n\tsmallB = 200\n)\n")
+			require.ErrorContains(t, err, "const smallB: value 200 overflows int8")
+		})
+	}
+}
+
+func TestParseUntypedValueOfUnresolvedType(t *testing.T) {
+	// a type of another package has an unknown range, a value above int is not an error
+	gen, err := parseSrc(t, "mode", `package test
+import "example.com/other"
+type base other.Flags
+type mode base
+const modeHigh mode = 1 << 63
+`)
+	require.NoError(t, err)
+	assert.Equal(t, "9223372036854775808", gen.values["modeHigh"].value.ExactString())
 }
 
 func TestParseConstWithoutValue(t *testing.T) {

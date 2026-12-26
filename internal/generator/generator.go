@@ -4,6 +4,7 @@ package generator
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -235,7 +236,8 @@ func (g *Generator) parseConstBlock(decl *ast.GenDecl, resolver *constResolver) 
 			if err != nil {
 				return fmt.Errorf("failed to evaluate value of const %s: %w", name.Name, err)
 			}
-			if err := checkIntRange(value, g.underlyingType); err != nil {
+			// the range of a type from another package is unknown, its local name skips the check
+			if err := checkIntRange(value, cmp.Or(g.builtinType, g.underlyingType)); err != nil {
 				return fmt.Errorf("const %s: %w", name.Name, err)
 			}
 
