@@ -1998,3 +1998,47 @@ const (
 	// the parse function should always use strings.ToLower(v) for lookup
 	assert.Contains(t, string(content), `_permissionParseMap[strings.ToLower(v)]`)
 }
+
+func TestGenerateReservedNames(t *testing.T) {
+	tests := []struct {
+		typeName, constant, publicName string
+		getter                         bool
+	}{
+		{typeName: "status", constant: "status", publicName: "Status"},
+		{typeName: "status", constant: "statusValues", publicName: "StatusValues"},
+		{typeName: "status", constant: "statusNames", publicName: "StatusNames"},
+		{typeName: "status", constant: "statusIter", publicName: "StatusIter"},
+		{typeName: "p", constant: "parseP", publicName: "ParseP"},
+		{typeName: "m", constant: "mustM", publicName: "MustM"},
+		{typeName: "g", constant: "getGByID", publicName: "GetGByID", getter: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.constant, func(t *testing.T) {
+			gen, err := parseSrc(t, tt.typeName, "package test\nconst "+tt.constant+" = 1\n")
+			require.NoError(t, err)
+			gen.SetGenerateGetter(tt.getter)
+			require.EqualError(t, gen.Generate(), "const "+tt.constant+" would become "+tt.publicName+
+				", a name the generated code uses for another declaration")
+			assert.NoFileExists(t, filepath.Join(gen.Path, tt.typeName+"_enum.go"))
+		})
+	}
+
+	t.Run("other names", func(t *testing.T) {
+		gen, err := parseSrc(t, "g", `package test
+type g int
+const (
+	getGByID g = iota // free without the getter
+	gParse
+	gMust
+	gvalues
+)
+`)
+		require.NoError(t, err)
+		require.NoError(t, gen.Generate())
+		content, err := os.ReadFile(filepath.Join(gen.Path, "g_enum.go"))
+		require.NoError(t, err)
+		for _, name := range []string{"GetGByID", "GParse", "GMust", "Gvalues"} {
+			assert.Regexp(t, `\t`+name+` += G\{`, string(content))
+		}
+	})
+}

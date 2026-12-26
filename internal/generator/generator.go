@@ -307,6 +307,14 @@ func (g *Generator) Generate() error {
 		return entries[i].cv.pos < entries[j].cv.pos
 	})
 
+	// names of the other declarations in the template, a constant can't become one of them
+	publicType := titleCaser.String(g.Type)
+	reserved := []string{publicType, "Parse" + publicType, "Must" + publicType, publicType + "Values", publicType + "Names",
+		publicType + "Iter"}
+	if g.generateGetter {
+		reserved = append(reserved, "Get"+publicType+"ByID")
+	}
+
 	// create values with proper name transformations for each case
 	values := make([]Value, 0, len(entries))
 	for _, e := range entries {
@@ -314,7 +322,11 @@ func (g *Generator) Generate() error {
 		// strip type prefix to get just the value name part (e.g., "Active" from "statusActive")
 		nameWithoutPrefix := strings.TrimPrefix(privateName, g.Type)
 		// create exported name by adding title-cased type (e.g., "StatusActive")
-		publicName := titleCaser.String(g.Type) + nameWithoutPrefix
+		publicName := publicType + nameWithoutPrefix
+		if slices.Contains(reserved, publicName) {
+			return fmt.Errorf("const %s would become %s, a name the generated code uses for another declaration",
+				privateName, publicName)
+		}
 		values = append(values, Value{
 			PrivateName: privateName,
 			PublicName:  publicName,
