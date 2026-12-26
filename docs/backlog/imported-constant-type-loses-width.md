@@ -1,14 +1,14 @@
 ---
 worth: yes
-where: internal/generator/generator.go:parseConstBlock
+where: internal/generator/generator.go:Generate
 added: 2026-12-26
 ---
-# A constant of an imported type loses its width
+# A value that depends on an imported type is not checked in another directory
 
-`parseConstBlock` and `addConstBlock` record the type of a constant only when it is a plain name, so
-`fs.FileMode` is dropped and the value is evaluated as untyped. `const modeNone fs.FileMode = 0` with
-`const modeAll = ^modeNone` gives `ModeAll.Index()` -1, Go has 4294967295. With `type mode fs.FileMode`
-declared in the package, the file generated into the source directory has the same wrong value and compiles.
+With `const modeNone fs.FileMode = 0` and `const modeAll = ^modeNone`, the generator evaluates `modeAll` as -1 instead
+of 4294967295, because it does not read other packages. A file generated into the source directory compares such a
+value with the constant and does not compile if they differ. A file in another directory can't refer to the constant,
+so the wrong value stays unnoticed.
 
-Fix: tell an untyped constant from one with an unresolved type, and return an error when an operator such
-as `^` needs a width that is not known.
+Fix: return an error for such a value when the output is another directory. This would also reject expressions the
+generator evaluates correctly, such as the complement of a `time.Duration` constant.

@@ -47,7 +47,12 @@ var intTypes = map[string]intTypeInfo{
 type typedValue struct {
 	value constant.Value
 	typ   string
+	guess bool // an operator needed a type that is not known, so the compiler can have another value
 }
+
+// unknownType is the type of a constant whose declared type doesn't resolve to a builtin one, a type of
+// another package for example
+const unknownType = "?"
 
 // archSizedUnsigned are the unsigned types whose width is set by the target architecture, which makes
 // their complement a different value on a 32 and a 64 bit target
@@ -125,10 +130,7 @@ func (r *constResolver) addConstBlock(decl *ast.GenDecl) {
 		if len(vspec.Values) > 0 {
 			last, lastType = vspec.Values, vspec.Type
 		}
-		typ := ""
-		if ident, ok := unparen(lastType).(*ast.Ident); ok {
-			typ = ident.Name
-		}
+		typ := typeName(lastType)
 		for j, name := range vspec.Names {
 			if name.Name == "_" || j >= len(last) {
 				continue
@@ -139,6 +141,17 @@ func (r *constResolver) addConstBlock(decl *ast.GenDecl) {
 			r.decls[name.Name] = constDecl{expr: last[j], typ: typ, iotaVal: int64(i)}
 		}
 	}
+}
+
+// typeName returns the name of a declared type, empty for a constant without one
+func typeName(expr ast.Expr) string {
+	switch e := unparen(expr).(type) {
+	case nil:
+		return ""
+	case *ast.Ident:
+		return e.Name
+	}
+	return unknownType
 }
 
 // builtinOf resolves a type name to the builtin number or string type it is defined as, empty when it is
@@ -185,33 +198,40 @@ func (r *constResolver) resolve(name string) (typedValue, error) {
 	if err != nil {
 		return typedValue{}, fmt.Errorf("constant %s: %w", name, err)
 	}
-	if typ := r.builtinOf(decl.typ); typ != "" {
-		if v, err = r.convert(v, typ); err != nil {
-			return typedValue{}, fmt.Errorf("constant %s: %w", name, err)
-		}
+	if v, err = r.declare(v, decl.typ); err != nil {
+		return typedValue{}, fmt.Errorf("constant %s: %w", name, err)
 	}
 	r.cache[name] = v
 	return v, nil
 }
 
-// evalInt evaluates a constant expression and returns its exact integer value
-func (r *constResolver) evalInt(expr ast.Expr, iotaVal int64) (constant.Value, error) {
-	return r.evalTypedInt(expr, "", iotaVal)
+// declare gives a value the type of its declaration. if that doesn't resolve, a typed value keeps its type and an
+// untyped one gets unknownType.
+func (r *constResolver) declare(v typedValue, name string) (typedValue, error) {
+	if name == "" {
+		return v, nil
+	}
+	if typ := r.builtinOf(name); typ != "" {
+		return r.convert(v, typ)
+	}
+	if v.typ == "" { // a typed value can only be declared with its own type, under another name
+		v.typ = unknownType
+	}
+	return v, nil
 }
 
-// evalTypedInt evaluates a constant expression declared with the given type and returns its exact
-// integer value. the declared type matters, a float one holds the value at the width of its type.
-func (r *constResolver) evalTypedInt(expr ast.Expr, declaredType string, iotaVal int64) (constant.Value, error) {
+// evalInt evaluates a constant expression declared with the given type to its exact integer value. the
+// declared type matters, a float one holds the value at the width of its type.
+func (r *constResolver) evalInt(expr ast.Expr, declaredType string, iotaVal int64) (typedValue, error) {
 	v, err := r.eval(expr, iotaVal)
 	if err != nil {
-		return nil, err
+		return typedValue{}, err
 	}
-	if typ := r.builtinOf(declaredType); typ != "" {
-		if v, err = r.convert(v, typ); err != nil {
-			return nil, err
-		}
+	if v, err = r.declare(v, declaredType); err != nil {
+		return typedValue{}, err
 	}
-	return toInt(v.value)
+	v.value, err = toInt(v.value)
+	return v, err
 }
 
 // eval evaluates a constant expression with the given iota value
@@ -250,7 +270,8 @@ func (r *constResolver) evalUnary(e *ast.UnaryExpr, iotaVal int64) (typedValue, 
 		if err := requireNumeric(x.value); err != nil {
 			return typedValue{}, err
 		}
-		return typedValue{value: constant.UnaryOp(e.Op, x.value, 0), typ: x.typ}, nil
+		x.value = constant.UnaryOp(e.Op, x.value, 0)
+		return x, nil
 	case token.XOR:
 		v, err := toInt(x.value)
 		if err != nil {
@@ -265,7 +286,9 @@ func (r *constResolver) evalUnary(e *ast.UnaryExpr, iotaVal int64) (typedValue, 
 			}
 			prec = info.bits
 		}
-		return typedValue{value: constant.UnaryOp(e.Op, v, uint(prec)), typ: x.typ}, nil
+		x.value = constant.UnaryOp(e.Op, v, uint(prec))
+		x.guess = x.guess || x.typ == unknownType
+		return x, nil
 	}
 	return typedValue{}, fmt.Errorf("unsupported unary operator %s", e.Op)
 }
@@ -287,17 +310,15 @@ func (r *constResolver) evalBinary(e *ast.BinaryExpr, iotaVal int64) (typedValue
 	}
 
 	if e.Op == token.ADD && x.value.Kind() == constant.String && y.value.Kind() == constant.String {
-		return typedValue{value: constant.BinaryOp(x.value, e.Op, y.value)}, nil
+		return typedValue{value: constant.BinaryOp(x.value, e.Op, y.value), guess: x.guess || y.guess}, nil
 	}
 
-	typ := x.typ
-	if typ == "" {
-		typ = y.typ
-	}
+	typ := operandType(x.typ, y.typ)
 
 	// a typed operand decides the type of the operation, the other one is converted to it. that is
 	// what makes x / 2.0 an integer division when x is a typed integer.
-	if typ != "" && typ != "string" {
+	guess := x.guess || y.guess
+	if typ != "" && typ != "string" && typ != unknownType {
 		if x, err = r.convert(x, typ); err != nil {
 			return typedValue{}, err
 		}
@@ -322,12 +343,13 @@ func (r *constResolver) evalBinary(e *ast.BinaryExpr, iotaVal int64) (typedValue
 			if x.value.Kind() == constant.Int && y.value.Kind() == constant.Int {
 				op = token.QUO_ASSIGN // division of two integers is integer division, plain QUO yields a rational
 			}
+			guess = guess || typ == unknownType // an integer type drops the remainder, a float one keeps it
 		}
 		v := constant.BinaryOp(x.value, op, y.value)
 		if floatTypes[typ] {
 			v = roundFloat(v, typ) // a typed float holds every result at the width of its type
 		}
-		return typedValue{value: v, typ: typ}, nil
+		return typedValue{value: v, typ: typ, guess: guess}, nil
 	case token.REM, token.AND, token.OR, token.XOR, token.AND_NOT:
 		xv, err := toInt(x.value)
 		if err != nil {
@@ -340,9 +362,17 @@ func (r *constResolver) evalBinary(e *ast.BinaryExpr, iotaVal int64) (typedValue
 		if e.Op == token.REM && constant.Sign(yv) == 0 {
 			return typedValue{}, fmt.Errorf("division by zero")
 		}
-		return typedValue{value: constant.BinaryOp(xv, e.Op, yv), typ: typ}, nil
+		return typedValue{value: constant.BinaryOp(xv, e.Op, yv), typ: typ, guess: guess}, nil
 	}
 	return typedValue{}, fmt.Errorf("unsupported binary operator %s", e.Op)
+}
+
+// operandType picks the type of an operation on two operands, a typed one decides over an untyped one
+func operandType(x, y string) string {
+	if x == "" || x == unknownType && y != "" {
+		return y
+	}
+	return x
 }
 
 // evalShift evaluates x << n and x >> n
@@ -351,22 +381,22 @@ func (r *constResolver) evalShift(e *ast.BinaryExpr, x typedValue, iotaVal int64
 	if err != nil {
 		return typedValue{}, err
 	}
-	y, err := r.evalInt(e.Y, iotaVal)
+	y, err := r.evalInt(e.Y, "", iotaVal)
 	if err != nil {
 		return typedValue{}, err
 	}
-	if constant.Sign(y) < 0 {
-		return typedValue{}, fmt.Errorf("negative shift count %s", y.ExactString())
+	if constant.Sign(y.value) < 0 {
+		return typedValue{}, fmt.Errorf("negative shift count %s", y.value.ExactString())
 	}
-	count, exact := constant.Uint64Val(y)
+	count, exact := constant.Uint64Val(y.value)
 	switch {
 	case e.Op == token.SHL && (!exact || count > maxShiftLeft):
-		return typedValue{}, fmt.Errorf("shift count %s is too large", y.ExactString())
+		return typedValue{}, fmt.Errorf("shift count %s is too large", y.value.ExactString())
 	case e.Op == token.SHR && (!exact || count > maxShiftRight):
 		// shifting further than the value is wide keeps giving the same result
 		count = maxShiftRight
 	}
-	return typedValue{value: constant.Shift(xv, e.Op, uint(count)), typ: x.typ}, nil
+	return typedValue{value: constant.Shift(xv, e.Op, uint(count)), typ: x.typ, guess: x.guess || y.guess}, nil
 }
 
 // evalCall evaluates a conversion such as status(3) or uint8(1 << 2), and the constant builtins
@@ -420,7 +450,7 @@ func (r *constResolver) evalLen(e *ast.CallExpr, iotaVal int64) (typedValue, err
 	if v.value.Kind() != constant.String {
 		return typedValue{}, fmt.Errorf("len is only supported for a string constant")
 	}
-	return typedValue{value: constant.MakeInt64(int64(len(constant.StringVal(v.value)))), typ: "int"}, nil
+	return typedValue{value: constant.MakeInt64(int64(len(constant.StringVal(v.value)))), typ: "int", guess: v.guess}, nil
 }
 
 // evalMinMax evaluates the min and max builtins over constant arguments
@@ -434,7 +464,7 @@ func (r *constResolver) evalMinMax(e *ast.CallExpr, name string, iotaVal int64) 
 	}
 
 	var best typedValue
-	typ, anyFloat := "", false
+	typ, anyFloat, guess := "", false, false
 	for i, arg := range e.Args {
 		v, err := r.eval(arg, iotaVal)
 		if err != nil {
@@ -443,20 +473,20 @@ func (r *constResolver) evalMinMax(e *ast.CallExpr, name string, iotaVal int64) 
 		if err := requireNumeric(v.value); err != nil {
 			return typedValue{}, err
 		}
-		if typ == "" {
-			typ = v.typ // a typed argument gives the result its type
-		}
+		typ = operandType(typ, v.typ) // a typed argument gives the result its type
 		anyFloat = anyFloat || v.value.Kind() == constant.Float
+		guess = guess || v.guess
 		if i == 0 || constant.Compare(v.value, op, best.value) {
 			best = v
 		}
 	}
-	if typ != "" {
+	best.typ, best.guess = typ, guess
+	if typ != "" && typ != unknownType {
 		return r.convert(best, typ)
 	}
 	if anyFloat {
 		// an untyped float argument makes the result untyped float, whichever argument won
-		return typedValue{value: constant.ToFloat(best.value)}, nil
+		best.value = constant.ToFloat(best.value)
 	}
 	return best, nil
 }
@@ -492,19 +522,19 @@ func (r *constResolver) convert(v typedValue, typ string) (typedValue, error) {
 			if !ok || n < 0 || n > utf8.MaxRune {
 				n = utf8.RuneError
 			}
-			return typedValue{value: constant.MakeString(string(rune(n))), typ: typ}, nil
+			return typedValue{value: constant.MakeString(string(rune(n))), typ: typ, guess: v.guess}, nil
 		}
 		if v.value.Kind() != constant.String {
 			return typedValue{}, fmt.Errorf("value %s is not a string", v.value.String())
 		}
-		return typedValue{value: v.value, typ: typ}, nil
+		return typedValue{value: v.value, typ: typ, guess: v.guess}, nil
 	}
 	if floatTypes[typ] {
 		f := constant.ToFloat(v.value)
 		if f.Kind() == constant.Unknown {
 			return typedValue{}, fmt.Errorf("value %s is not a number", v.value.String())
 		}
-		return typedValue{value: roundFloat(f, typ), typ: typ}, nil
+		return typedValue{value: roundFloat(f, typ), typ: typ, guess: v.guess}, nil
 	}
 	iv, err := toInt(v.value)
 	if err != nil {
@@ -513,7 +543,7 @@ func (r *constResolver) convert(v typedValue, typ string) (typedValue, error) {
 	if err := checkIntRange(iv, typ); err != nil {
 		return typedValue{}, err
 	}
-	return typedValue{value: iv, typ: typ}, nil
+	return typedValue{value: iv, typ: typ, guess: v.guess}, nil
 }
 
 // literalValue converts an integer, float, string or character literal, covering every base and digit
