@@ -55,7 +55,7 @@ func TestStatus(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, StatusBlocked, s2)
 
-		// test Scan from nil - should get first value from StatusValues
+		// test Scan from nil - should get the value with index 0
 		err = s2.Scan(nil)
 		require.NoError(t, err)
 		assert.Equal(t, StatusValues[0], s2)
@@ -94,7 +94,7 @@ func TestStatus(t *testing.T) {
 			assert.Equal(t, expected, s)
 		}
 
-		// verify nil status gets first value
+		// verify nil status gets the value with index 0
 		var s Status
 		err = db.QueryRow(`SELECT status FROM test_status WHERE id = 4`).Scan(&s)
 		require.NoError(t, err)

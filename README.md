@@ -1,14 +1,14 @@
 # enum [![Build Status](https://github.com/go-pkgz/enum/workflows/build/badge.svg)](https://github.com/go-pkgz/enum/actions) [![Coverage Status](https://coveralls.io/repos/github/go-pkgz/enum/badge.svg?branch=master)](https://coveralls.io/github/go-pkgz/enum?branch=master) [![godoc](https://godoc.org/github.com/go-pkgz/enum?status.svg)](https://godoc.org/github.com/go-pkgz/enum)
 
 
-`enum` is a Go package that provides a code generator for type-safe, json/text-marshalable enumerations. Optional flags add SQL, BSON (MongoDB), and YAML support. It creates idiomatic Go code from simple type definitions, supporting both case-sensitive and case-insensitive string representations.
+`enum` is a Go package that provides a code generator for type-safe, json/text-marshalable enumerations. Optional flags add SQL, BSON (MongoDB), and YAML support. It creates idiomatic Go code from simple type definitions, with string representations taken from the constant names or lowercased, and case-insensitive parsing.
 
 ## Features
 
 - Type-safe enum implementations
 - Text marshaling/unmarshaling (JSON works via TextMarshaler)
 - Optional SQL, BSON (MongoDB), and YAML support via flags
-- Case-sensitive or case-insensitive string representations
+- String representations taken from the constant names or lowercased, case-insensitive parsing
 - Alias support for parsing multiple string representations
 - Panic-free parsing with error handling
 - Must-style parsing variants for convenience
@@ -17,7 +17,7 @@
 - Optimized parsing with O(1) map-based lookups
 - Smart SQL null handling (uses zero value when available, errors otherwise)
 - Generated code is fully tested and documented
-- No external runtime dependencies
+- No external runtime dependencies, unless `-bson` or `-yaml` is set
 - Supports Go 1.23's range-over-func iteration
 
 ## Quick Start
@@ -123,11 +123,11 @@ package, and when a value does not fit the underlying type of the enum.
 ### Generator Options
 
 - `-type` (required): the name of the type to generate enum for (must be lowercase/private)
-- `-path`: output directory path (default: same as source)
-- `-lower`: use lowercase for string representations when marshaling/unmarshaling
+- `-path`: output directory path (default: same as source). In another directory, the package is named after it, or `enum` if its name is not a valid Go identifier, and the type of the enum has to resolve to a built-in type through declarations of the source package
+- `-lower`: use lowercase for string representations (parsing is case-insensitive either way)
 - `-getter`: enables the generation of an additional function, `Get{{Type}}ByID`, which attempts to find the corresponding enum element by its underlying integer ID. The `-getter` flag requires enum elements to have unique IDs to prevent undefined behavior.
 - `-sql` (default: off): add SQL support via `database/sql/driver.Valuer` and `sql.Scanner`
-- `-bson` (default: off): add MongoDB BSON support via `MarshalBSONValue`/`UnmarshalBSONValue`
+- `-bson` (default: off): add MongoDB BSON support via `MarshalBSONValue`/`UnmarshalBSONValue` of `go.mongodb.org/mongo-driver` v1 (not v2)
 - `-yaml` (default: off): add YAML support via `gopkg.in/yaml.v3` `Marshaler`/`Unmarshaler`
 - `-version`: print version information
 - `-help`: show usage information
@@ -145,7 +145,7 @@ The generator creates a new type with the following features:
 - All possible names as package variable (`StatusNames`) - preserves declaration order
 - Index method to get underlying integer value (`Status.Index()`)
 - Go 1.23 iterator support (`StatusIter()`) for range-over-func syntax
-- Public constants for each value (`StatusActive`, `StatusInactive`, etc.) - note that these are capitalized versions of your original constants
+- Public variable for each value (`StatusActive`, `StatusInactive`, etc.) - note that these are capitalized versions of your original constants
 
 Additionally, if the `-getter` flag is set, a getter function (`GetStatusByID`) will be generated. This function allows retrieving an enum element using its raw integer ID.
 
@@ -167,7 +167,7 @@ const (
     statusInactive
 )
 
-// Using mongo-go-driver
+// Using mongo-go-driver v1
 type User struct {
     ID     primitive.ObjectID `bson:"_id,omitempty"`
     Status Status             `bson:"status"`
@@ -278,7 +278,7 @@ _, err = db.Exec("UPDATE users SET status = ? WHERE id = ?", StatusActive, userI
 - **Values/Names access**: Zero allocation - returns pre-computed package variables
 
 > **Note**: `StatusValues` and `StatusNames` are exported slices. Do not modify them as this would affect all code using the enum.
-- **Memory efficient**: Single shared instance for each enum value
+- **Memory efficient**: Enum values are small structs, copies share the name string
 - **Declaration order**: Preserved from source code, not alphabetically sorted
 
 ## Contributing

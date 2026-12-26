@@ -12,8 +12,10 @@ import (
 	"go/format"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -31,10 +33,13 @@ type Generator struct {
 	Type           string                 // the private type name (e.g., "status")
 	Path           string                 // output directory path
 	values         map[string]*constValue // const values found with metadata
-	pkgName        string                 // package name from source file
-	lowerCase      bool                   // use lower case for marshal/unmarshal
+	pkgName        string                 // name of the package with the enum
+	srcDir         string                 // source directory
+	lowerCase      bool                   // use lower case for string representations
 	generateGetter bool                   // generate getter methods for enum values
+	typeDeclared   bool                   // the type is declared, not only its constants
 	underlyingType string                 // underlying type (e.g., "uint8", "int", etc.)
+	builtinType    string                 // the same, with a type declared by the source package replaced by its builtin type
 	generateSQL    bool                   // generate SQL interfaces and imports
 	generateBSON   bool                   // generate BSON interfaces and imports
 	generateYAML   bool                   // generate YAML interfaces and imports
@@ -55,7 +60,7 @@ type Value struct {
 	Name        string   // e.g., "Active"
 	Index       string   // enum value, rendered as a go integer literal
 	Aliases     []string // e.g., ["rw", "read-write"] from // enum:alias=rw,read-write
-	Comment     string   // doc comment for the generated public constant
+	Comment     string   // doc comment for the generated public variable
 }
 
 // New creates a new Generator instance
@@ -74,7 +79,7 @@ func New(typeName, path string) (*Generator, error) {
 	}, nil
 }
 
-// SetLowerCase sets the lower case flag for marshal/unmarshal values
+// SetLowerCase sets the lower case flag for string representations
 func (g *Generator) SetLowerCase(lower bool) {
 	g.lowerCase = lower
 }
@@ -95,9 +100,10 @@ func (g *Generator) SetGenerateYAML(v bool) { g.generateYAML = v }
 
 // Parse reads the source directory and extracts enum information. it looks for const values
 // that start with the enum type name, for example if type is "status", it will find all const values
-// that start with "status". The values must use iota and be in sequence. The values map will contain
-// the const name and its iota value, for example: {"statusActive": 1, "statusInactive": 2}
+// that start with "status". The values may be integers or constant expressions, iota included. The values map
+// will contain the const name and its value, for example: {"statusActive": 1, "statusInactive": 2}
 func (g *Generator) Parse(dir string) error {
+	g.srcDir = dir
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -118,22 +124,29 @@ func (g *Generator) Parse(dir string) error {
 		pkgFiles[file.Name.Name] = append(pkgFiles[file.Name.Name], file)
 	}
 
-	// process each package
-	for pkgName, files := range pkgFiles {
-		g.pkgName = pkgName
+	// process each package, the directory can have others next to the one with the enum, e.g. main of a tool
+	for _, pkgName := range slices.Sorted(maps.Keys(pkgFiles)) {
+		files := pkgFiles[pkgName]
 
 		// collect declarations of the whole package first, an enum const may reference a constant
 		// declared in another file and the underlying type may live in another file as well
 		resolver := newConstResolver()
 		for _, file := range files {
 			resolver.addFile(file)
-			g.extractUnderlyingType(file)
+		}
+		underlyingType, declared := resolver.types[g.Type]
+		if declared {
+			g.underlyingType, g.builtinType = underlyingType, resolver.builtinOf(g.Type)
 		}
 
+		found := len(g.values)
 		for _, file := range files {
 			if err := g.parseFile(file, resolver); err != nil {
 				return err
 			}
+		}
+		if declared || !g.typeDeclared && len(g.values) > found { // without the type, the constants tell the package
+			g.pkgName, g.typeDeclared = pkgName, declared
 		}
 	}
 
@@ -144,37 +157,16 @@ func (g *Generator) Parse(dir string) error {
 	return nil
 }
 
-// parseFile processes a single file for enum declarations
+// parseFile processes the package level constants of a single file, the generated code can't use the ones of a function
 func (g *Generator) parseFile(file *ast.File, resolver *constResolver) error {
-	var err error
-	ast.Inspect(file, func(n ast.Node) bool {
-		if err != nil {
-			return false
-		}
-		if decl, ok := n.(*ast.GenDecl); ok && decl.Tok == token.CONST {
-			err = g.parseConstBlock(decl, resolver)
-			return false
-		}
-		return true
-	})
-	return err
-}
-
-// extractUnderlyingType finds the type declaration and extracts its underlying type
-func (g *Generator) extractUnderlyingType(file *ast.File) {
-	ast.Inspect(file, func(n ast.Node) bool {
-		if decl, ok := n.(*ast.GenDecl); ok && decl.Tok == token.TYPE {
-			for _, spec := range decl.Specs {
-				if tspec, ok := spec.(*ast.TypeSpec); ok && tspec.Name.Name == g.Type {
-					// found our type, extract the underlying type
-					if ident, ok := unparen(tspec.Type).(*ast.Ident); ok {
-						g.underlyingType = ident.Name
-					}
-				}
+	for _, d := range file.Decls {
+		if decl, ok := d.(*ast.GenDecl); ok && decl.Tok == token.CONST {
+			if err := g.parseConstBlock(decl, resolver); err != nil {
+				return err
 			}
 		}
-		return true
-	})
+	}
+	return nil
 }
 
 // parseConstBlock extracts enum values from a const block. a spec without an expression repeats the
@@ -243,14 +235,14 @@ func (g *Generator) parseConstBlock(decl *ast.GenDecl, resolver *constResolver) 
 }
 
 // Generate creates the enum code file. it takes the const values found in Parse and creates
-// a new type with json, sql and text marshaling support. the generated code includes:
+// a new type with text marshaling support, and sql, bson and yaml when enabled. the generated code includes:
 //   - exported type with private name and value fields (e.g., Status{name: "active", value: 1})
 //   - string representation (String method)
 //   - text marshaling (MarshalText/UnmarshalText methods)
-//   - sql marshaling (Value/Scan methods for driver.Valuer and sql.Scanner)
+//   - sql, bson and yaml marshaling, each only when enabled
 //   - parsing functions (Parse/Must variants)
-//   - exported const values (e.g., StatusActive)
-//   - helper functions to get all values and names
+//   - exported variables for the values (e.g., StatusActive)
+//   - variables with all values and names
 func (g *Generator) Generate() error {
 	// validate aliases: no duplicates and no conflicts with canonical names
 	if err := g.validateAliases(); err != nil {
@@ -314,15 +306,17 @@ func (g *Generator) Generate() error {
 		})
 	}
 
-	// determine output package name: use directory name if path is set
-	pkgName := g.pkgName
-	if g.Path != "" {
-		dir := filepath.Base(g.Path)
-		// ensure package name is a valid go identifier
-		if !isValidGoIdentifier(dir) {
-			pkgName = "enum" // fallback to a safe name
-		} else {
-			pkgName = dir
+	// determine output package name: use directory name if it is not the source directory
+	pkgName, underlyingType, inSource := g.pkgName, g.underlyingType, g.inSource()
+	if !inSource {
+		if g.typeDeclared && g.builtinType == "" {
+			return fmt.Errorf("can't generate %s in another directory, its type doesn't resolve to a builtin type "+
+				"within package %s", g.Type, g.pkgName)
+		}
+		underlyingType = g.builtinType
+		pkgName = "enum"                                                                            // for a directory with a name that is not valid for a package
+		if dir, err := filepath.Abs(g.Path); err == nil && token.IsIdentifier(filepath.Base(dir)) { // the path can end with ..
+			pkgName = filepath.Base(dir)
 		}
 	}
 
@@ -334,6 +328,7 @@ func (g *Generator) Generate() error {
 		LowerCase      bool
 		GenerateGetter bool
 		UnderlyingType string
+		InSource       bool
 		GenerateSQL    bool
 		GenerateBSON   bool
 		GenerateYAML   bool
@@ -343,7 +338,8 @@ func (g *Generator) Generate() error {
 		Package:        pkgName,
 		LowerCase:      g.lowerCase,
 		GenerateGetter: g.generateGetter,
-		UnderlyingType: g.underlyingType,
+		UnderlyingType: underlyingType,
+		InSource:       inSource,
 		GenerateSQL:    g.generateSQL,
 		GenerateBSON:   g.generateBSON,
 		GenerateYAML:   g.generateYAML,
@@ -363,7 +359,7 @@ func (g *Generator) Generate() error {
 
 	// ensure output directory exists
 	if g.Path != "" {
-		// get source directory permissions or use 0o755 as fallback
+		// use permissions of the parent directory or 0o755 as fallback
 		dirPerm := os.FileMode(0o755)
 		if info, err := os.Stat(filepath.Dir(g.Path)); err == nil && info.IsDir() {
 			dirPerm = info.Mode().Perm()
@@ -377,7 +373,7 @@ func (g *Generator) Generate() error {
 	// write generated code to file
 	outputName := filepath.Join(g.Path, getFileNameForType(g.Type))
 
-	// use source file permissions or 0o644 as fallback
+	// generated file is created with 0o644
 	filePerm := os.FileMode(0o644)
 
 	if err := os.WriteFile(outputName, src, filePerm); err != nil {
@@ -385,6 +381,17 @@ func (g *Generator) Generate() error {
 	}
 
 	return nil
+}
+
+// inSource reports whether the enum goes to the source directory. Another directory is another package,
+// where the private type and its constants are not available.
+func (g *Generator) inSource() bool {
+	if g.Path == "" {
+		return true
+	}
+	src, srcErr := os.Stat(g.srcDir)
+	out, outErr := os.Stat(g.Path)
+	return srcErr == nil && outErr == nil && os.SameFile(src, out)
 }
 
 // splitCamelCase splits a camel case string into words, it handles the sequential abbreviations
@@ -517,28 +524,6 @@ func parseDocComment(comment *ast.CommentGroup) string {
 	return strings.Join(parts, " ")
 }
 
-// isValidGoIdentifier checks if a string is a valid Go identifier:
-// - must start with a letter or underscore
-// - can contain letters, digits, and underscores
-func isValidGoIdentifier(s string) bool {
-	if s == "" {
-		return false
-	}
-
-	for i, c := range s {
-		if i == 0 {
-			if !unicode.IsLetter(c) && c != '_' {
-				return false
-			}
-		} else {
-			if !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != '_' {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 var funcMap = template.FuncMap{
 	"title":   titleCaser.String,
 	"ToLower": strings.ToLower,
@@ -553,6 +538,6 @@ var tmplt string
 // - Marshal/Unmarshal for JSON support
 // - Parse function with error handling
 // - Must variant that panics on error
-// - exported const values
-// - Values and Names helper functions
+// - exported variables for the values
+// - Values and Names variables
 var enumTemplate = template.Must(template.New("enum").Funcs(funcMap).Parse(tmplt))
