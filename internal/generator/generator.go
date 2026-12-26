@@ -113,8 +113,8 @@ func (g *Generator) Parse(dir string) error {
 		return fmt.Errorf("failed to read directory: %w", err)
 	}
 
-	// group parsed files by package name; mirrors the behaviour of the deprecated parser.ParseDir
-	pkgFiles := map[string][]*ast.File{}
+	// collect the declarations of a whole package first: an enum const can refer to a constant or a type of another file
+	packages := make(map[string]*constResolver)
 	for _, entry := range entries {
 		// the generated file is not a test file, so it can't reference anything declared in tests
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
@@ -124,129 +124,60 @@ func (g *Generator) Parse(dir string) error {
 		if err != nil {
 			return fmt.Errorf("failed to parse directory: %w", err)
 		}
-		pkgFiles[file.Name.Name] = append(pkgFiles[file.Name.Name], file)
+		pkgName := file.Name.Name
+		if packages[pkgName] == nil {
+			packages[pkgName] = newConstResolver(g.Type)
+		}
+		packages[pkgName].addFile(file)
 	}
 
-	// the directory can have other packages next to the one with the enum, main of a tool for example. the enum is in
-	// the package with the matching constants, if there are several, in the one that also declares the type
+	// the directory can have other packages next to the one with the enum, main of a tool for example. take the first by
+	// name that has matching constants, or the first that also declares the type
 	var resolver *constResolver
-	for _, pkgName := range slices.Sorted(maps.Keys(pkgFiles)) {
-		files := pkgFiles[pkgName]
-		if !slices.ContainsFunc(files, g.hasConst) {
+	for _, pkgName := range slices.Sorted(maps.Keys(packages)) {
+		pkg := packages[pkgName]
+		if len(pkg.matches) == 0 {
 			continue
 		}
-
-		// collect declarations of the whole package first, an enum const may reference a constant
-		// declared in another file and the underlying type may live in another file as well
-		pkgResolver := newConstResolver()
-		for _, file := range files {
-			pkgResolver.addFile(file)
-		}
-		_, declared := pkgResolver.types[g.Type]
+		_, declared := pkg.types[g.Type]
 		if resolver == nil || declared && !g.typeDeclared {
-			resolver, g.pkgName, g.typeDeclared = pkgResolver, pkgName, declared
+			resolver, g.pkgName, g.typeDeclared = pkg, pkgName, declared
 		}
 	}
 	if resolver == nil {
 		return fmt.Errorf("no const values found for type %s", g.Type)
 	}
-	g.underlyingType, g.builtinType = resolver.types[g.Type], resolver.builtinOf(resolver.types[g.Type])
-
-	for _, file := range pkgFiles[g.pkgName] {
-		if err := g.parseFile(file, resolver); err != nil {
-			return err
-		}
-	}
-	return nil
+	g.underlyingType = resolver.types[g.Type]
+	g.builtinType = resolver.builtinOf(g.underlyingType)
+	return g.collectValues(resolver)
 }
 
-// hasConst reports whether the file has a package level constant of the enum
-func (g *Generator) hasConst(file *ast.File) bool {
-	for _, d := range file.Decls {
-		decl, ok := d.(*ast.GenDecl)
-		if !ok || decl.Tok != token.CONST {
-			continue
+// collectValues evaluates the constants of the enum
+func (g *Generator) collectValues(resolver *constResolver) error {
+	for _, d := range resolver.matches {
+		name := d.ident.Name
+		if d.expr == nil {
+			return fmt.Errorf("no value for const %s", name)
 		}
-		for _, spec := range decl.Specs {
-			vspec, ok := spec.(*ast.ValueSpec)
-			if ok && slices.ContainsFunc(vspec.Names, func(name *ast.Ident) bool { return strings.HasPrefix(name.Name, g.Type) }) {
-				return true
-			}
+		v, err := resolver.evalInt(d.expr, d.typ, d.iotaVal)
+		if err != nil {
+			return fmt.Errorf("failed to evaluate value of const %s: %w", name, err)
 		}
-	}
-	return false
-}
-
-// parseFile processes the package level constants of a single file, the generated code can't use the ones of a function
-func (g *Generator) parseFile(file *ast.File, resolver *constResolver) error {
-	for _, d := range file.Decls {
-		if decl, ok := d.(*ast.GenDecl); ok && decl.Tok == token.CONST {
-			if err := g.parseConstBlock(decl, resolver); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// parseConstBlock extracts enum values from a const block. a spec without an expression repeats the
-// expression list of the previous spec, which is how the language defines iota based blocks.
-func (g *Generator) parseConstBlock(decl *ast.GenDecl, resolver *constResolver) error {
-	var lastValues []ast.Expr
-	var lastType ast.Expr
-
-	// the index of a spec inside the block is the value of iota for that spec
-	for iotaVal, spec := range decl.Specs {
-		vspec, ok := spec.(*ast.ValueSpec)
-		if !ok || len(vspec.Names) == 0 {
-			continue
-		}
-		if len(vspec.Values) > 0 {
-			lastValues, lastType = vspec.Values, vspec.Type
+		// the range of a type from another package is unknown, its local name skips the check
+		if err := checkIntRange(v.value, cmp.Or(g.builtinType, g.underlyingType)); err != nil {
+			return fmt.Errorf("const %s: %w", name, err)
 		}
 
-		// parse aliases from inline comment (vspec.Comment is the inline comment)
-		aliases := parseAliasComment(vspec.Comment)
-
-		// extract free-text comment: inline takes priority, doc comment is fallback
-		comment := parseDocComment(vspec.Comment)
+		comment := parseDocComment(d.spec.Comment)
 		if comment == "" {
-			comment = parseDocComment(vspec.Doc)
+			comment = parseDocComment(d.spec.Doc)
 		}
-
-		// process all names in this spec
-		for i, name := range vspec.Names {
-			// skip underscore placeholders
-			if name.Name == "_" {
-				continue
-			}
-
-			// only process names with our type prefix
-			if !strings.HasPrefix(name.Name, g.Type) {
-				continue
-			}
-
-			if i >= len(lastValues) {
-				return fmt.Errorf("no value for const %s", name.Name)
-			}
-
-			v, err := resolver.evalInt(lastValues[i], typeName(lastType), int64(iotaVal))
-			if err != nil {
-				return fmt.Errorf("failed to evaluate value of const %s: %w", name.Name, err)
-			}
-			// the range of a type from another package is unknown, its local name skips the check
-			if err := checkIntRange(v.value, cmp.Or(g.builtinType, g.underlyingType)); err != nil {
-				return fmt.Errorf("const %s: %w", name.Name, err)
-			}
-
-			// store the value with its position, aliases, and comment
-			g.values[name.Name] = &constValue{
-				value:   v.value,
-				guess:   v.guess,
-				pos:     name.Pos(),
-				aliases: aliases,
-				comment: comment,
-			}
+		g.values[name] = &constValue{
+			value:   v.value,
+			guess:   v.guess,
+			pos:     d.ident.Pos(),
+			aliases: parseAliasComment(d.spec.Comment),
+			comment: comment,
 		}
 	}
 	return nil
@@ -267,28 +198,8 @@ func (g *Generator) Generate() error {
 		return err
 	}
 
-	// to avoid an undefined behavior for a Getter, we need to check if the values are unique
-	if g.generateGetter {
-		valuesCounter := make(map[string][]string)
-		// check if multiple names exist for the same value
-		for name, cv := range g.values {
-			val := cv.value.ExactString()
-			if _, ok := valuesCounter[val]; !ok {
-				valuesCounter[val] = []string{}
-			}
-			valuesCounter[val] = append(valuesCounter[val], name)
-		}
-		var errs []error
-		for val, names := range valuesCounter {
-			if len(names) > 1 {
-				errs = append(
-					errs, fmt.Errorf("multiple names for value %s: %s", val, strings.Join(names, ", ")),
-				)
-			}
-		}
-		if len(errs) > 0 {
-			return errors.Join(errs...)
-		}
+	if err := g.validateGetter(); err != nil {
+		return err
 	}
 
 	// collect entries for sorting by position
@@ -510,10 +421,27 @@ func (g *Generator) validateNames() error {
 		}
 	}
 
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	return errors.Join(errs...)
+}
+
+// validateGetter checks that the values are unique, otherwise a getter by value has no single result
+func (g *Generator) validateGetter() error {
+	if !g.generateGetter {
+		return nil
 	}
-	return nil
+	namesByValue := make(map[string][]string)
+	for name, cv := range g.values {
+		val := cv.value.ExactString()
+		namesByValue[val] = append(namesByValue[val], name)
+	}
+
+	var errs []error
+	for val, names := range namesByValue {
+		if len(names) > 1 {
+			errs = append(errs, fmt.Errorf("multiple names for value %s: %s", val, strings.Join(names, ", ")))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // parseAliasComment extracts aliases from an inline comment like "// enum:alias=rw,read-write"

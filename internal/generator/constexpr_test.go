@@ -28,7 +28,7 @@ func resolveSrc(t *testing.T, src, name string) (constant.Value, error) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "src.go", src, parser.ParseComments)
 	require.NoError(t, err)
-	r := newConstResolver()
+	r := newConstResolver(name)
 	r.addFile(file)
 	v, err := r.resolve(name)
 	if err != nil {
@@ -344,7 +344,7 @@ const (
 		t.Run(tt.expr, func(t *testing.T) {
 			file, err := parser.ParseFile(token.NewFileSet(), "src.go", src+tt.expr+"\n)\n", 0)
 			require.NoError(t, err)
-			r := newConstResolver()
+			r := newConstResolver("x")
 			r.addFile(file)
 			v, err := r.resolve("x")
 			require.NoError(t, err)
@@ -423,7 +423,7 @@ func TestConstResolverDeclarations(t *testing.T) {
 	assert.Equal(t, "1", v.ExactString())
 
 	// specs that are not value or type declarations are skipped
-	r := newConstResolver()
+	r := newConstResolver("x")
 	r.addFile(&ast.File{
 		Name: &ast.Ident{Name: "p"},
 		Decls: []ast.Decl{
@@ -438,7 +438,7 @@ func TestConstResolverDeclarations(t *testing.T) {
 }
 
 func TestConstResolverUnsupportedNodes(t *testing.T) {
-	r := newConstResolver()
+	r := newConstResolver("x")
 
 	_, err := r.eval(&ast.FuncLit{}, 0)
 	require.Error(t, err)
@@ -511,6 +511,33 @@ const (
 	assert.Contains(t, string(content), `Perm{name: "Write", value: 2}`)
 	assert.Contains(t, string(content), `Perm{name: "Execute", value: 4}`)
 	assert.Contains(t, string(content), "case 4:")
+}
+
+func TestParseRepeatedExpressionList(t *testing.T) {
+	gen, err := parseSrc(t, "flag", `package test
+type flag uint8
+const (
+	_, flagA (flag) = iota, iota + 2
+	_, flagB
+	flagC = ^flagB
+)
+`)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), constVal(t, gen, "flagA"))
+	assert.Equal(t, int64(3), constVal(t, gen, "flagB"))
+	assert.Equal(t, int64(252), constVal(t, gen, "flagC"))
+}
+
+func TestParseDuplicateConstantName(t *testing.T) {
+	gen, err := parseSrc(t, "status", `package test
+type status int
+const statusA = 1
+const statusA = 2
+const statusB = statusA
+`)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), constVal(t, gen, "statusA"))
+	assert.Equal(t, int64(1), constVal(t, gen, "statusB"))
 }
 
 func TestParseNonDecimalLiterals(t *testing.T) {

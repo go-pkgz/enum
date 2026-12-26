@@ -142,7 +142,7 @@ The integration tests use a unique two-stage approach:
 
 ### Key Integration Test Patterns
 
-1. **Test files in testdata are NOT compiled by Go** - They're copied and run in temp directory
+1. **`testdata/integration/enum_test.go` has `//go:build ignore`**, because only the temporary module depends on testutils. `TestRuntimeIntegration` removes the constraint from the copy it runs in a temp directory. `integration_test.go` imports the package, so its other files are compiled with the tests
 2. **MongoDB container via testutils**:
    ```go
    mongoContainer := containers.NewMongoTestContainer(ctx, t, 7)
@@ -171,7 +171,8 @@ Integration tests require:
 - Write access to temp directory for generated code
 
 ### Important Testing Details
-- `TestMongoDBIntegration` in main `integration_test.go` only verifies code generation, not actual MongoDB
+- `TestGeneratedFiles` regenerates the four committed enums in temporary directories and compares the output byte for byte.
+- `TestMongoDBIntegration` checks BSON encoding and decoding in memory.
 - Real MongoDB testing happens via `TestRuntimeIntegration` → `TestGeneratedEnumWithMongoDB`
 - Tests verify both success and error paths (NULL handling, invalid values)
 - Uses `require` for critical assertions, `assert` for non-critical ones

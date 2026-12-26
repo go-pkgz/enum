@@ -1621,24 +1621,9 @@ const (
 }
 
 func TestParseConstBlockWithImportSpec(t *testing.T) {
-	// test that parseConstBlock handles non-ValueSpec entries correctly
-	gen, err := New("test", "")
-	require.NoError(t, err)
-	gen.pkgName = "test"
-
-	// create a GenDecl with an ImportSpec (not a ValueSpec)
-	decl := &ast.GenDecl{
-		Tok: token.CONST,
-		Specs: []ast.Spec{
-			&ast.ImportSpec{}, // this should be skipped
-		},
-	}
-
-	// this should not panic and should handle gracefully
-	require.NoError(t, gen.parseConstBlock(decl, newConstResolver()))
-
-	// no values should be added
-	assert.Empty(t, gen.values)
+	r := newConstResolver("test")
+	r.addConstBlock(&ast.GenDecl{Tok: token.CONST, Specs: []ast.Spec{&ast.ImportSpec{}}})
+	assert.Empty(t, r.matches)
 }
 
 func TestParseAliasComment(t *testing.T) {
