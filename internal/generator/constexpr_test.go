@@ -294,6 +294,68 @@ type str (string)
 	}
 }
 
+func TestConstResolverUnknownTypes(t *testing.T) {
+	const src = `package p
+
+type local pkg.Type
+type known uint8
+
+const (
+	imported pkg.Type = 5
+	parens (pkg.Type) = 5
+	named    local    = 5
+	number   known    = 5
+	alias    pkg.Byte = uint8(5)
+	all               = ^imported
+	x                 = `
+	tests := []struct {
+		expr, value string
+		guess       bool
+	}{
+		{expr: "imported", value: "5"},
+		{expr: "-imported + 7", value: "2"},
+		{expr: "imported << 2 | 1", value: "21"},
+		{expr: "min(imported, 6.0)", value: "5"},
+		{expr: "^number", value: "250"},
+		{expr: "^alias", value: "250"},
+		{expr: "^int8(imported)", value: "-6"},
+		{expr: "imported / number", value: "1"},
+		{expr: "min(imported, number) / 2.0", value: "2"},
+		{expr: "^imported", value: "-6", guess: true},
+		{expr: "^parens", value: "-6", guess: true},
+		{expr: "^named", value: "-6", guess: true},
+		{expr: "imported / 2", value: "2", guess: true},
+		{expr: "imported / 2.0 * 2", value: "5", guess: true},
+		{expr: "max(imported, 6.0) / 4 * 2", value: "3", guess: true},
+		{expr: "min(7, all)", value: "-6", guess: true},
+		{expr: "min(all, -7)", value: "-7", guess: true},
+		{expr: "-all", value: "6", guess: true},
+		{expr: "all + 1", value: "-5", guess: true},
+		{expr: "1 + all", value: "-5", guess: true},
+		{expr: "all & 3", value: "2", guess: true},
+		{expr: "all >> 1", value: "-3", guess: true},
+		{expr: "1 << (all + 7)", value: "2", guess: true},
+		{expr: "int64(all)", value: "-6", guess: true},
+		{expr: "^int64(all)", value: "5", guess: true},
+		{expr: "int64(float64(all))", value: "-6", guess: true},
+		{expr: `len("a" + string(all))`, value: "4", guess: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.expr, func(t *testing.T) {
+			file, err := parser.ParseFile(token.NewFileSet(), "src.go", src+tt.expr+"\n)\n", 0)
+			require.NoError(t, err)
+			r := newConstResolver()
+			r.addFile(file)
+			v, err := r.resolve("x")
+			require.NoError(t, err)
+			v.value, err = toInt(v.value)
+			require.NoError(t, err)
+			assert.Equal(t, tt.value, v.value.ExactString())
+			assert.Equal(t, tt.guess, v.guess)
+		})
+	}
+}
+
 func TestConstResolverIgnoresLocalConstants(t *testing.T) {
 	// a constant declared inside a function is out of scope for the enum values
 	src := `package p

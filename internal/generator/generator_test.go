@@ -648,6 +648,18 @@ func TestGeneratorOutputChecksValues(t *testing.T) {
 	}{
 		{name: "type of another package", err: "invalid argument: index", files: map[string]string{
 			"status.go": "package source\n\nimport \"io/fs\"\n\nconst statusUnknown fs.FileMode = 0" + active + "^statusUnknown\n"}},
+		{name: "enum type of another package", err: "overflows uint32", files: map[string]string{
+			"status.go": "package source\n\nimport \"io/fs\"\n\ntype status fs.FileMode\n\nconst statusUnknown status = 0" + active +
+				"^statusUnknown\n"}},
+		{name: "signed enum type of another package", files: map[string]string{
+			"status.go": "package source\n\nimport \"time\"\n\ntype status time.Duration\n\nconst statusUnknown status = 0" + active +
+				"^statusUnknown\n"}},
+		{name: "builtin enum type, other constant of another package's type", err: "invalid argument: index", files: map[string]string{
+			"status.go": "package source\n\nimport \"io/fs\"\n\ntype status int64\n\nconst none fs.FileMode = 0" + active +
+				"status(^none)\n"}},
+		{name: "value above the largest int", files: map[string]string{
+			"status.go": "package source\n\nimport \"time\"\n\ntype status uint64\n\nconst seven time.Duration = 7" + active +
+				"1<<63 + status(seven/2)\n"}},
 		{name: "smaller value in the file that is built", err: "invalid argument: index", files: map[string]string{
 			"a.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "1\n",
 			"b.go": "//go:build " + otherOS + "\n\npackage source" + active + "2\n"}},
@@ -681,6 +693,27 @@ func TestGeneratorOutputChecksValues(t *testing.T) {
 			assert.Contains(t, string(out), tt.err)
 		})
 	}
+}
+
+func TestGenerateComparesOnlyGuessedValues(t *testing.T) {
+	gen, err := parseSrc(t, "mode", `package test
+import "io/fs"
+type mode fs.FileMode
+const (
+	modeNone mode = iota
+	modeRead
+	modeAll = ^modeNone
+	modeOther = modeAll &^ modeRead
+)
+`)
+	require.NoError(t, err)
+	require.NoError(t, gen.Generate())
+	content, err := os.ReadFile(filepath.Join(gen.Path, "mode_enum.go"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "int(modeNone")
+	assert.NotContains(t, string(content), "int(modeRead")
+	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(modeAll-(-1))]")
+	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(modeOther-(-2))]")
 }
 
 func TestGeneratorSourcePackage(t *testing.T) {

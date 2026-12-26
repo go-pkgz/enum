@@ -121,6 +121,10 @@ The generator reports an error when a value cannot be evaluated, for instance wh
 package, and when a value does not fit the underlying type of the enum. A constant such as `statusValues` is an error too,
 because the generated code already has `StatusValues`, the list of all values.
 
+The generator does not read other packages, so it cannot know the width of a type such as `fs.FileMode`. A value that
+depends on it, for example `^modeNone`, is compared with the constant when the file generated next to it is compiled, and a
+difference fails the build. A file generated into another directory has no such check.
+
 ### Generator Options
 
 - `-type` (required): the name of the type to generate enum for (must be lowercase/private)

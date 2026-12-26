@@ -49,6 +49,7 @@ type Generator struct {
 // constValue holds metadata about a const during parsing
 type constValue struct {
 	value   constant.Value // the exact numeric value
+	guess   bool           // the value depends on a type that is not known
 	pos     token.Pos      // source position for ordering
 	aliases []string       // aliases from comment annotation
 	comment string         // free-text doc comment (enum: directives excluded)
@@ -60,6 +61,7 @@ type Value struct {
 	PublicName  string   // e.g., "StatusActive"
 	Name        string   // e.g., "Active"
 	Index       string   // enum value, rendered as a go integer literal
+	Guess       bool     // the value depends on a type that is not known, the generated code compares it with the constant
 	Aliases     []string // e.g., ["rw", "read-write"] from // enum:alias=rw,read-write
 	Comment     string   // doc comment for the generated public variable
 }
@@ -228,22 +230,19 @@ func (g *Generator) parseConstBlock(decl *ast.GenDecl, resolver *constResolver) 
 				return fmt.Errorf("no value for const %s", name.Name)
 			}
 
-			declaredType := ""
-			if ident, ok := unparen(lastType).(*ast.Ident); ok {
-				declaredType = ident.Name
-			}
-			value, err := resolver.evalTypedInt(lastValues[i], declaredType, int64(iotaVal))
+			v, err := resolver.evalInt(lastValues[i], typeName(lastType), int64(iotaVal))
 			if err != nil {
 				return fmt.Errorf("failed to evaluate value of const %s: %w", name.Name, err)
 			}
 			// the range of a type from another package is unknown, its local name skips the check
-			if err := checkIntRange(value, cmp.Or(g.builtinType, g.underlyingType)); err != nil {
+			if err := checkIntRange(v.value, cmp.Or(g.builtinType, g.underlyingType)); err != nil {
 				return fmt.Errorf("const %s: %w", name.Name, err)
 			}
 
 			// store the value with its position, aliases, and comment
 			g.values[name.Name] = &constValue{
-				value:   value,
+				value:   v.value,
+				guess:   v.guess,
 				pos:     name.Pos(),
 				aliases: aliases,
 				comment: comment,
@@ -332,6 +331,7 @@ func (g *Generator) Generate() error {
 			PublicName:  publicName,
 			Name:        titleCaser.String(nameWithoutPrefix),
 			Index:       e.cv.value.ExactString(),
+			Guess:       e.cv.guess,
 			Aliases:     e.cv.aliases,
 			Comment:     e.cv.comment,
 		})
