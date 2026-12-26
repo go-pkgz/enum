@@ -42,8 +42,8 @@ var intTypes = map[string]intTypeInfo{
 }
 
 // typedValue is a constant value together with the builtin type it carries. the type is empty
-// for an untyped constant, it only becomes known through a conversion or a typed declaration, and it
-// matters for ^x, which complements within the width of its operand.
+// for an untyped constant, it only becomes known through a conversion, a typed declaration or len, which is
+// an int, and it matters for ^x, which complements within the width of its operand.
 type typedValue struct {
 	value constant.Value
 	typ   string
@@ -420,7 +420,7 @@ func (r *constResolver) evalLen(e *ast.CallExpr, iotaVal int64) (typedValue, err
 	if v.value.Kind() != constant.String {
 		return typedValue{}, fmt.Errorf("len is only supported for a string constant")
 	}
-	return typedValue{value: constant.MakeInt64(int64(len(constant.StringVal(v.value))))}, nil
+	return typedValue{value: constant.MakeInt64(int64(len(constant.StringVal(v.value)))), typ: "int"}, nil
 }
 
 // evalMinMax evaluates the min and max builtins over constant arguments
