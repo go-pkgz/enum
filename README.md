@@ -118,7 +118,8 @@ const (
 ```
 
 The generator reports an error when a value cannot be evaluated, for instance when it refers to a constant of another
-package, and when a value does not fit the underlying type of the enum.
+package, and when a value does not fit the underlying type of the enum. A constant such as `statusValues` is an error too,
+because the generated code already has `StatusValues`, the list of all values.
 
 ### Generator Options
 

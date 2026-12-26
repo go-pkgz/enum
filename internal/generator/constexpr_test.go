@@ -88,6 +88,8 @@ func TestConstResolverValues(t *testing.T) {
 		{"shift right of a negative past the width", "-1 >> 1000", "-1"},
 		{"float conversion", "1 / float64(2) * 6", "3"},
 		{"len of a concatenation", `len("a" + "b")`, "2"},
+		{"len divides as an integer", `len("abc") / 2.0 * 2`, "2"},
+		{"complement of len", `^len("abc")`, "-4"},
 		{"typed integer and float operand", "uint8(5) & 3.0", "1"},
 		{"min", "min(0, 1)", "0"},
 		{"max", "max(3, 2, 7)", "7"},
