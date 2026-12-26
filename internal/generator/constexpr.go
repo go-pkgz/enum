@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -64,15 +65,19 @@ var floatTypes = map[string]bool{"float32": true, "float64": true}
 
 // constDecl is a constant declaration together with the iota value in effect where it appears
 type constDecl struct {
-	expr    ast.Expr // expression to evaluate, inherited from the previous spec when omitted
-	typ     string   // type name of the declaration, empty when untyped
-	iotaVal int64    // iota value of the spec holding this declaration
+	ident   *ast.Ident
+	spec    *ast.ValueSpec // comments belong to this spec even when the expression is inherited
+	expr    ast.Expr       // expression to evaluate, inherited from the previous spec when omitted
+	typ     string         // type name of the declaration, empty when untyped
+	iotaVal int64          // iota value of the spec holding this declaration
 }
 
 // constResolver evaluates constant expressions with go/constant, which keeps values exact and covers
 // every operator the language allows on integer constants. it holds the constants and types declared
 // at package level so enum values can refer to them.
 type constResolver struct {
+	prefix    string                // what the names of the enum's constants start with
+	matches   []constDecl           // enum declarations in source order, including repeated names
 	decls     map[string]constDecl  // constant name to its defining expression
 	types     map[string]string     // declared type name to the type it is defined as, empty if it is not a plain name
 	cache     map[string]typedValue // already resolved constants
@@ -80,8 +85,9 @@ type constResolver struct {
 }
 
 // newConstResolver makes an empty resolver, files are added with addFile
-func newConstResolver() *constResolver {
+func newConstResolver(prefix string) *constResolver {
 	return &constResolver{
+		prefix:    prefix,
 		decls:     map[string]constDecl{},
 		types:     map[string]string{},
 		cache:     map[string]typedValue{},
@@ -105,7 +111,7 @@ func (r *constResolver) addFile(file *ast.File) {
 				if !ok {
 					continue
 				}
-				if ident, ok := unparen(tspec.Type).(*ast.Ident); ok {
+				if ident, ok := ast.Unparen(tspec.Type).(*ast.Ident); ok {
 					r.types[tspec.Name.Name] = ident.Name
 				} else if _, ok := r.types[tspec.Name.Name]; !ok { // another file may declare it for another platform
 					r.types[tspec.Name.Name] = ""
@@ -117,35 +123,43 @@ func (r *constResolver) addFile(file *ast.File) {
 	}
 }
 
-// addConstBlock records every constant of a single const block. a spec without an expression repeats
-// the expression list of the previous spec, which is how iota based blocks are defined by the language.
+// addConstBlock records every constant of a single package level const block, and those of the enum also as matches
 func (r *constResolver) addConstBlock(decl *ast.GenDecl) {
-	var last []ast.Expr
-	var lastType ast.Expr
+	var values []ast.Expr
+	var typ string
 	for i, spec := range decl.Specs {
 		vspec, ok := spec.(*ast.ValueSpec)
 		if !ok {
 			continue
 		}
+
+		// an omitted expression list repeats the previous list and type, with the current iota
 		if len(vspec.Values) > 0 {
-			last, lastType = vspec.Values, vspec.Type
+			values, typ = vspec.Values, typeName(vspec.Type)
 		}
-		typ := typeName(lastType)
+
 		for j, name := range vspec.Names {
-			if name.Name == "_" || j >= len(last) {
+			if name.Name == "_" {
 				continue
 			}
-			if _, ok := r.decls[name.Name]; ok {
-				continue // a name declared twice at package level does not compile, keep the first
+			d := constDecl{ident: name, spec: vspec, typ: typ, iotaVal: int64(i)}
+			if j < len(values) {
+				d.expr = values[j]
 			}
-			r.decls[name.Name] = constDecl{expr: last[j], typ: typ, iotaVal: int64(i)}
+			if strings.HasPrefix(name.Name, r.prefix) {
+				r.matches = append(r.matches, d)
+			}
+			// references use the first declaration with a value
+			if _, exists := r.decls[name.Name]; !exists && d.expr != nil {
+				r.decls[name.Name] = d
+			}
 		}
 	}
 }
 
 // typeName returns the name of a declared type, empty for a constant without one
 func typeName(expr ast.Expr) string {
-	switch e := unparen(expr).(type) {
+	switch e := ast.Unparen(expr).(type) {
 	case nil:
 		return ""
 	case *ast.Ident:
@@ -401,7 +415,7 @@ func (r *constResolver) evalShift(e *ast.BinaryExpr, x typedValue, iotaVal int64
 
 // evalCall evaluates a conversion such as status(3) or uint8(1 << 2), and the constant builtins
 func (r *constResolver) evalCall(e *ast.CallExpr, iotaVal int64) (typedValue, error) {
-	ident, ok := unparen(e.Fun).(*ast.Ident)
+	ident, ok := ast.Unparen(e.Fun).(*ast.Ident)
 	if !ok {
 		return typedValue{}, fmt.Errorf("unsupported call expression")
 	}
@@ -500,17 +514,6 @@ func roundFloat(v constant.Value, typ string) constant.Value {
 	}
 	f, _ := constant.Float64Val(v)
 	return constant.MakeFloat64(f)
-}
-
-// unparen strips the parentheses around an expression
-func unparen(expr ast.Expr) ast.Expr {
-	for {
-		p, ok := expr.(*ast.ParenExpr)
-		if !ok {
-			return expr
-		}
-		expr = p.X
-	}
 }
 
 // convert gives a value the named builtin type, reporting the values it cannot hold
