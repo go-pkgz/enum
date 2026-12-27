@@ -264,6 +264,12 @@ func (g *Generator) Generate() error {
 			return fmt.Errorf("can't generate %s in another directory, its type doesn't resolve to a builtin type "+
 				"within package %s", g.Type, g.pkgName)
 		}
+		for _, v := range values {
+			if v.Guess {
+				return fmt.Errorf("can't generate %s in another directory, the value of const %s can't be determined "+
+					"from package %s alone", g.Type, v.PrivateName, g.pkgName)
+			}
+		}
 		underlyingType = g.builtinType
 		pkgName = "enum"                                                                            // for a directory with a name that is not valid for a package
 		if dir, err := filepath.Abs(g.Path); err == nil && token.IsIdentifier(filepath.Base(dir)) { // the path can end with ..

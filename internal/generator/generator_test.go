@@ -796,6 +796,45 @@ func TestGeneratorUnresolvedType(t *testing.T) {
 	}
 }
 
+func TestGeneratorValueInAnotherDirectory(t *testing.T) {
+	const imported = "package source\n\nimport \"io/fs\"\n\nconst modeNone fs.FileMode = 0\n\nconst modeAll = "
+	tests := []struct {
+		name, src, err string
+	}{
+		{name: "depends on a type of another package", src: imported + "^modeNone\n",
+			err: "can't generate mode in another directory, the value of const modeAll can't be determined " +
+				"from package source alone"},
+		{name: "through another constant", src: imported + "int64(all)\n\nconst all = ^modeNone\n",
+			err: "can't generate mode in another directory, the value of const modeAll can't be determined " +
+				"from package source alone"},
+		{name: "same for any type", src: imported + "modeNone | 7\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, out := t.TempDir(), filepath.Join(t.TempDir(), "out")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "mode.go"), []byte(tt.src), 0o600))
+			gen, err := New("mode", dir) // the source directory accepts them all
+			require.NoError(t, err)
+			require.NoError(t, gen.Parse(dir))
+			require.NoError(t, gen.Generate())
+
+			gen, err = New("mode", out)
+			require.NoError(t, err)
+			require.NoError(t, gen.Parse(dir))
+			err = gen.Generate()
+			if tt.err != "" {
+				require.EqualError(t, err, tt.err)
+				assert.NoDirExists(t, out)
+				return
+			}
+			require.NoError(t, err)
+			content, err := os.ReadFile(filepath.Join(out, "mode_enum.go"))
+			require.NoError(t, err)
+			assert.Contains(t, string(content), "value: 7}")
+		})
+	}
+}
+
 func TestGeneratorLowerCase(t *testing.T) {
 	t.Run("lower case values", func(t *testing.T) {
 		tmpDir := t.TempDir()

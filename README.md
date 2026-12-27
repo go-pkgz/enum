@@ -126,7 +126,8 @@ Constants declared in `_test.go` files are not read.
 
 The generator does not read other packages, so it cannot know the width of a type such as `fs.FileMode`. A value that
 depends on it, for example `^modeNone`, is compared with the constant when the file generated next to it is compiled, and a
-difference fails the build. A file generated into another directory has no such check.
+difference fails the build. A file generated into another directory can't refer to the constant, so for such a value the
+generator reports an error there.
 
 ### Generator Options
 
