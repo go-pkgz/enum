@@ -7,6 +7,8 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -529,15 +531,12 @@ const (
 }
 
 func TestParseDuplicateConstantName(t *testing.T) {
-	gen, err := parseSrc(t, "status", `package test
+	_, err := parseSrc(t, "status", `package test
 type status int
 const statusA = 1
 const statusA = 2
-const statusB = statusA
 `)
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), constVal(t, gen, "statusA"))
-	assert.Equal(t, int64(1), constVal(t, gen, "statusB"))
+	require.EqualError(t, err, "const statusA has different values, 1 in enum.go and 2 in enum.go")
 }
 
 func TestParseNonDecimalLiterals(t *testing.T) {
@@ -711,4 +710,115 @@ const (
 
 	assert.Equal(t, int64(256), constVal(t, gen, "codeA"))
 	assert.Equal(t, int64(257), constVal(t, gen, "codeB"))
+}
+
+func TestParsePlatformFiles(t *testing.T) {
+	const common = "import \"io/fs\"\n\ntype status int64\n\nconst none bits = 0\n\nconst zero fs.FileMode = 0\n\nconst statusA status = "
+	tests := []struct {
+		name, common, darwin, windows string
+		value                         string // empty if it depends on the order of the files
+		guess                         bool
+		first, second                 string // different values in darwin and windows
+	}{
+		{name: "same value", darwin: "const statusA status = 1", windows: "const statusA = 2 - 1", value: "1"},
+		{name: "different values of the enum type", darwin: "const statusA status = 1", windows: "const statusA status = 2",
+			first: "1", second: "2"},
+		{name: "different values without a type", darwin: "const statusA = 2", windows: "const statusA = 1", first: "2", second: "1"},
+		{name: "different iota", darwin: "const (\n_ = iota\nstatusA\n)", windows: "const (\n_ = iota\n_\nstatusA\n)",
+			first: "1", second: "2"},
+		{name: "same used constant", common: "base + 1", darwin: "const base = 1", windows: "const base = 1", value: "2"},
+		{name: "same used constant at another place", common: "base", darwin: "const base = 1",
+			windows: "const (\n_ = 5\nbase = 1\n)", value: "1"},
+		{name: "used constant with another iota", common: "base", darwin: "const (\n_ = iota\nbase\n)",
+			windows: "const (\n_ = iota\n_\nbase\n)", guess: true},
+		{name: "different used constant", common: "base", darwin: "const base = 1", windows: "const base = 2", guess: true},
+		{name: "different constant behind the used one", common: "base", darwin: "const n = 1\n\nconst base = n",
+			windows: "const n = 2\n\nconst base = n", guess: true},
+		{name: "used constant with different types", common: "status(^base)", darwin: "const base uint8 = 0",
+			windows: "const base uint16 = 0", guess: true},
+		{name: "different constant that is not used", common: "1", darwin: "const base = 1", windows: "const base = 2", value: "1"},
+		{name: "different types", common: "status(^none)", darwin: "type bits uint8", windows: "type bits uint16", guess: true},
+		{name: "different types in a conversion", common: "status(^bits(0))", darwin: "type bits uint8", windows: "type bits uint16",
+			guess: true},
+		{name: "different types behind the used one", common: "status(^none)", darwin: "type other uint8\n\ntype bits other",
+			windows: "type other uint16\n\ntype bits other", guess: true},
+		{name: "same types", common: "status(^none)", darwin: "type bits uint8", windows: "type bits uint8", value: "255"},
+		{name: "different types of another package", common: "status(none)", darwin: "type bits fs.FileMode",
+			windows: "type bits fs.Mode", value: "0", guess: true},
+		{name: "line directive", darwin: "//line status.go:1\nconst statusA status = 1",
+			windows: "//line status.go:1\nconst statusA status = 2", first: "1", second: "2"},
+		{name: "type of another package on one platform", common: "status(^none)", darwin: "type bits fs.FileMode",
+			windows: "type bits uint32", value: "4294967295", guess: true},
+		{name: "known on one platform", darwin: "const statusA = status(^zero)", windows: "const statusA status = 0xffffffff",
+			value: "4294967295", guess: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, prefix := range []string{"a", "z"} { // darwin is read before windows, then after it
+				dir := t.TempDir()
+				darwin := prefix + "_darwin.go"
+				for name, src := range map[string]string{"common.go": common + tt.common, darwin: tt.darwin, "m_windows.go": tt.windows} {
+					if tt.common == "" && name == "common.go" {
+						src = "import \"io/fs\"\n\ntype status int64\n\nconst zero fs.FileMode = 0"
+					}
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("package test\n\n"+src+"\n"), 0o600))
+				}
+				gen, err := New("status", dir)
+				require.NoError(t, err)
+				err = gen.Parse(dir)
+				if tt.first != "" {
+					values := []string{tt.first + " in " + darwin, tt.second + " in m_windows.go"}
+					if prefix == "z" {
+						slices.Reverse(values)
+					}
+					require.EqualError(t, err, "const statusA has different values, "+strings.Join(values, " and "))
+					continue
+				}
+				require.NoError(t, err)
+				if tt.value != "" {
+					assert.Equal(t, tt.value, gen.values["statusA"].value.ExactString())
+				}
+				assert.Equal(t, tt.guess, gen.values["statusA"].guess)
+			}
+		})
+	}
+}
+
+func TestParseThreePlatformFiles(t *testing.T) {
+	const guess = "status(^zero)" // -1 for the generator
+	tests := []struct {
+		values [3]string
+		value  string
+		err    string
+	}{
+		{values: [3]string{"1", guess, "1"}, value: "1"},
+		{values: [3]string{guess, "1", guess}, value: "1"},
+		{values: [3]string{guess, guess, "1"}, value: "1"},
+		{values: [3]string{"1", guess, guess}, value: "1"},
+		{values: [3]string{guess, guess, guess}, value: "-1"},
+		{values: [3]string{"1", guess, "2"}, err: "const statusA has different values, 1 in a_darwin.go and 2 in c_windows.go"},
+		{values: [3]string{guess, "1", "2"}, err: "const statusA has different values, 1 in b_linux.go and 2 in c_windows.go"},
+		{values: [3]string{"1", "2", guess}, err: "const statusA has different values, 1 in a_darwin.go and 2 in b_linux.go"},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.values[:], " "), func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "common.go"),
+				[]byte("package test\n\nimport \"io/fs\"\n\ntype status int64\n\nconst zero fs.FileMode = 0\n"), 0o600))
+			for i, name := range []string{"a_darwin.go", "b_linux.go", "c_windows.go"} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name),
+					[]byte("package test\n\nconst statusA status = "+tt.values[i]+"\n"), 0o600))
+			}
+			gen, err := New("status", dir)
+			require.NoError(t, err)
+			err = gen.Parse(dir)
+			if tt.err != "" {
+				require.EqualError(t, err, tt.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.value, gen.values["statusA"].value.ExactString())
+			assert.True(t, gen.values["statusA"].guess)
+		})
+	}
 }

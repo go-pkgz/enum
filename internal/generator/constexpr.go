@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/token"
+	"go/types"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -48,7 +49,7 @@ var intTypes = map[string]intTypeInfo{
 type typedValue struct {
 	value constant.Value
 	typ   string
-	guess bool // an operator needed a type that is not known, so the compiler can have another value
+	guess bool // an operator needed a type that is not known or files differ, so the compiler can have another value
 }
 
 // unknownType is the type of a constant whose declared type doesn't resolve to a builtin one, a type of
@@ -80,6 +81,8 @@ type constResolver struct {
 	matches   []constDecl           // enum declarations in source order, including repeated names
 	decls     map[string]constDecl  // constant name to its defining expression
 	types     map[string]string     // declared type name to the type it is defined as, empty if it is not a plain name
+	texts     map[string]string     // text of the last declaration of a constant or type
+	differs   map[string]bool       // constants and types that files declare with different texts, for different platforms
 	cache     map[string]typedValue // already resolved constants
 	resolving map[string]struct{}   // names being resolved, to detect reference cycles
 }
@@ -90,6 +93,8 @@ func newConstResolver(prefix string) *constResolver {
 		prefix:    prefix,
 		decls:     map[string]constDecl{},
 		types:     map[string]string{},
+		texts:     map[string]string{},
+		differs:   map[string]bool{},
 		cache:     map[string]typedValue{},
 		resolving: map[string]struct{}{},
 	}
@@ -116,6 +121,7 @@ func (r *constResolver) addFile(file *ast.File) {
 				} else if _, ok := r.types[tspec.Name.Name]; !ok { // another file may declare it for another platform
 					r.types[tspec.Name.Name] = ""
 				}
+				r.compareText(tspec.Name.Name, types.ExprString(tspec.Type))
 			}
 		case token.CONST:
 			r.addConstBlock(decl)
@@ -126,7 +132,7 @@ func (r *constResolver) addFile(file *ast.File) {
 // addConstBlock records every constant of a single package level const block, and those of the enum also as matches
 func (r *constResolver) addConstBlock(decl *ast.GenDecl) {
 	var values []ast.Expr
-	var typ string
+	var typ, typText string
 	for i, spec := range decl.Specs {
 		vspec, ok := spec.(*ast.ValueSpec)
 		if !ok {
@@ -135,7 +141,7 @@ func (r *constResolver) addConstBlock(decl *ast.GenDecl) {
 
 		// an omitted expression list repeats the previous list and type, with the current iota
 		if len(vspec.Values) > 0 {
-			values, typ = vspec.Values, typeName(vspec.Type)
+			values, typ, typText = vspec.Values, typeName(vspec.Type), types.ExprString(vspec.Type)
 		}
 
 		if !decl.Lparen.IsValid() { // the parser leaves the comment above a single const on the declaration
@@ -157,8 +163,24 @@ func (r *constResolver) addConstBlock(decl *ast.GenDecl) {
 			if _, exists := r.decls[name.Name]; !exists && d.expr != nil {
 				r.decls[name.Name] = d
 			}
+			text := typText + " = " + types.ExprString(d.expr)
+			if strings.Contains(text, "iota") {
+				text += fmt.Sprintf(" at %d", i)
+			}
+			r.compareText(name.Name, text)
 		}
 	}
+}
+
+// compareText finds constants and types with different declarations
+func (r *constResolver) compareText(name, text string) {
+	if name == "_" { // one file can have several
+		return
+	}
+	if last, ok := r.texts[name]; ok && last != text {
+		r.differs[name] = true
+	}
+	r.texts[name] = text
 }
 
 // typeName returns the name of a declared type, empty for a constant without one
@@ -197,6 +219,17 @@ func (r *constResolver) builtinOf(name string) string {
 	return ""
 }
 
+// typeDiffers reports whether files define the type, or one it is defined as, in different ways
+func (r *constResolver) typeDiffers(name string) bool {
+	for range r.types { // as many steps at most
+		if r.differs[name] {
+			return true
+		}
+		name = r.types[name]
+	}
+	return false
+}
+
 // resolve evaluates a constant by name
 func (r *constResolver) resolve(name string) (typedValue, error) {
 	if v, ok := r.cache[name]; ok {
@@ -219,6 +252,7 @@ func (r *constResolver) resolve(name string) (typedValue, error) {
 	if v, err = r.declare(v, decl.typ); err != nil {
 		return typedValue{}, fmt.Errorf("constant %s: %w", name, err)
 	}
+	v.guess = v.guess || r.differs[name]
 	r.cache[name] = v
 	return v, nil
 }
@@ -229,6 +263,7 @@ func (r *constResolver) declare(v typedValue, name string) (typedValue, error) {
 	if name == "" {
 		return v, nil
 	}
+	v.guess = v.guess || r.typeDiffers(name)
 	if typ := r.builtinOf(name); typ != "" {
 		return r.convert(v, typ)
 	}
@@ -444,6 +479,7 @@ func (r *constResolver) evalCall(e *ast.CallExpr, iotaVal int64) (typedValue, er
 	if err != nil {
 		return typedValue{}, err
 	}
+	v.guess = v.guess || r.typeDiffers(ident.Name)
 	return r.convert(v, typ)
 }
 
