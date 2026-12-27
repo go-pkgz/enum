@@ -50,7 +50,7 @@ type Generator struct {
 // constValue holds metadata about a const during parsing
 type constValue struct {
 	value   constant.Value // the exact numeric value
-	guess   bool           // the value depends on a type that is not known
+	guess   bool           // the value depends on a type that is not known, or on a constant or type that differs between files
 	ownType bool           // has a type, but isn't declared with the type of the enum, so the two can differ
 	pos     token.Pos      // source position for ordering
 	aliases []string       // aliases from comment annotation
@@ -63,7 +63,7 @@ type Value struct {
 	PublicName  string   // e.g., "StatusActive"
 	Name        string   // e.g., "Active"
 	Index       string   // enum value, rendered as a go integer literal
-	Guess       bool     // the value depends on a type that is not known, the generated code compares it with the constant
+	Guess       bool     // the value is not known for sure, the generated code compares it with the constant
 	OwnType     bool     // the constant can have another type than the enum, like uint8 in "statusActive = uint8(1)"
 	Aliases     []string // e.g., ["rw", "read-write"] from // enum:alias=rw,read-write
 	Comment     string   // doc comment for the generated public variable
@@ -152,11 +152,12 @@ func (g *Generator) Parse(dir string) error {
 	}
 	g.underlyingType = resolver.types[g.Type]
 	g.builtinType = resolver.builtinOf(g.underlyingType)
-	return g.collectValues(resolver)
+	return g.collectValues(resolver, fset)
 }
 
 // collectValues evaluates the constants of the enum
-func (g *Generator) collectValues(resolver *constResolver) error {
+func (g *Generator) collectValues(resolver *constResolver, fset *token.FileSet) error {
+	known := map[string]*constValue{} // values that are not a guess
 	for _, d := range resolver.matches {
 		name := d.ident.Name
 		if d.expr == nil {
@@ -175,14 +176,29 @@ func (g *Generator) collectValues(resolver *constResolver) error {
 		if comment == "" {
 			comment = parseDocComment(d.spec.Doc)
 		}
-		g.values[name] = &constValue{
+		cv := &constValue{
 			value:   v.value,
 			guess:   v.guess,
-			ownType: d.typ != g.Type && v.typ != "",
+			ownType: d.typ != g.Type && (v.typ != "" || v.guess && len(resolver.differs) > 0), // it can have a type in another file
 			pos:     d.ident.Pos(),
 			aliases: parseAliasComment(d.spec.Comment),
 			comment: comment,
 		}
+		if other, ok := known[name]; ok { // from a file for another platform
+			if !cv.guess && !constant.Compare(cv.value, token.EQL, other.value) {
+				in := func(v *constValue) string {
+					return v.value.ExactString() + " in " + filepath.Base(fset.PositionFor(v.pos, false).Filename)
+				}
+				return fmt.Errorf("const %s has different values, %s and %s", name, in(other), in(cv))
+			}
+			cv.value = other.value
+		} else if !cv.guess {
+			known[name] = cv
+		}
+		if other, ok := g.values[name]; ok {
+			cv.guess, cv.ownType = cv.guess || other.guess, cv.ownType || other.ownType
+		}
+		g.values[name] = cv
 	}
 	return nil
 }

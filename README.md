@@ -129,6 +129,11 @@ depends on it, for example `^modeNone`, is compared with the constant when the f
 difference fails the build. A file generated into another directory can't refer to the constant, so for such a value the
 generator reports an error there.
 
+Files for different platforms or build tags can declare the same constant or type. The generator reads all of them and
+reports an error if it can determine that a constant of the enum has different values, as the generated file is the same
+for all platforms. A value that depends on another constant or type with different declarations is checked in the same way
+as one that depends on a type of another package.
+
 ### Generator Options
 
 - `-type` (required): the name of the type to generate enum for (must be lowercase/private)

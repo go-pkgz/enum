@@ -666,27 +666,34 @@ func TestGeneratorOutputChecksValues(t *testing.T) {
 		{name: "value above the largest int", files: map[string]string{
 			"status.go": "package source\n\nimport \"time\"\n\ntype status uint64\n\nconst seven time.Duration = 7" + active +
 				"1<<63 + status(seven/2)\n"}},
-		{name: "smaller value in the file that is built", err: "invalid argument: index", files: map[string]string{
-			"a.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "1\n",
-			"b.go": "//go:build " + otherOS + "\n\npackage source" + active + "2\n"}},
-		{name: "larger value in the file that is built", err: "invalid argument: index", files: map[string]string{
-			"a.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "2\n",
-			"b.go": "//go:build " + otherOS + "\n\npackage source" + active + "1\n"}},
-		{name: "same value in the file that is built", files: map[string]string{
-			"a.go": "//go:build " + otherOS + "\n\npackage source" + active + "1\n",
-			"b.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "2\n"}},
-		{name: "smaller typed value in the file that is built", err: "overflows", files: map[string]string{
+		{name: "typed constant in the file that is built", files: map[string]string{
 			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(1)\n",
-			"b.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(2)\n",
+			"b.go":      "//go:build " + otherOS + "\n\npackage source\n\nconst statusActive status = 1\n",
 			"status.go": "package source\n\ntype status uint8\n"}},
-		{name: "larger typed value in the file that is built", err: "invalid argument: index", files: map[string]string{
-			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(2)\n",
-			"b.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(1)\n",
-			"status.go": "package source\n\ntype status uint8\n"}},
-		{name: "same typed value in the file that is built", files: map[string]string{
+		{name: "typed constant in the other file", files: map[string]string{
 			"a.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(1)\n",
-			"b.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(2)\n",
+			"b.go":      "//go:build " + runtime.GOOS + "\n\npackage source\n\nconst statusActive status = 1\n",
 			"status.go": "package source\n\ntype status uint8\n"}},
+		{name: "type that differs between files", err: "invalid argument: index", files: map[string]string{
+			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source\n\nimport \"io/fs\"\n\ntype bits fs.FileMode\n",
+			"b.go":      "//go:build " + otherOS + "\n\npackage source\n\ntype bits uint16\n",
+			"status.go": "package source\n\ntype status int64\n\nconst none bits = 0\n\nconst statusActive status = status(^none)\n"}},
+		{name: "used constant with a type in the file that is built", files: map[string]string{
+			"a.go":      "//go:build " + otherOS + "\n\npackage source\n\nconst base = 1\n",
+			"b.go":      "//go:build " + runtime.GOOS + "\n\npackage source\n\nconst base uint8 = 1\n",
+			"status.go": "package source\n\ntype status int" + active + "base\n"}},
+		{name: "used constant with a type in the other file", files: map[string]string{
+			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source\n\nconst base = 1\n",
+			"b.go":      "//go:build " + otherOS + "\n\npackage source\n\nconst base uint8 = 1\n",
+			"status.go": "package source\n\ntype status int" + active + "base\n"}},
+		{name: "used constant that differs, first value is built", files: map[string]string{
+			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source\n\nconst base = 1\n",
+			"b.go":      "//go:build " + otherOS + "\n\npackage source\n\nconst base = 2\n",
+			"status.go": "package source\n\ntype status int\n\nconst statusActive status = base\n"}},
+		{name: "used constant that differs, second value is built", err: "invalid argument: index", files: map[string]string{
+			"a.go":      "//go:build " + otherOS + "\n\npackage source\n\nconst base = 1\n",
+			"b.go":      "//go:build " + runtime.GOOS + "\n\npackage source\n\nconst base = 2\n",
+			"status.go": "package source\n\ntype status int\n\nconst statusActive status = base\n"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -796,10 +803,25 @@ func TestGeneratorUnresolvedType(t *testing.T) {
 	}
 }
 
+func TestGeneratorOutputUntypedGuess(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "status.go"), []byte("package source\n\nimport \"time\"\n\n"+
+		"type _ int\n\ntype _ string\n\ntype status int\n\nconst seven time.Duration = 7\n\n"+
+		"const statusActive = 1 << (seven / 2)\n"), 0o600))
+	gen, err := New("status", dir)
+	require.NoError(t, err)
+	require.NoError(t, gen.Parse(dir))
+	require.NoError(t, gen.Generate())
+	content, err := os.ReadFile(filepath.Join(dir, "status_enum.go"))
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "var _ status = statusActive\n")
+	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(statusActive-(8))]\n")
+}
+
 func TestGeneratorValueInAnotherDirectory(t *testing.T) {
 	const imported = "package source\n\nimport \"io/fs\"\n\nconst modeNone fs.FileMode = 0\n\nconst modeAll = "
 	tests := []struct {
-		name, src, err string
+		name, src, linux, windows, err string
 	}{
 		{name: "depends on a type of another package", src: imported + "^modeNone\n",
 			err: "can't generate mode in another directory, the value of const modeAll can't be determined " +
@@ -808,11 +830,21 @@ func TestGeneratorValueInAnotherDirectory(t *testing.T) {
 			err: "can't generate mode in another directory, the value of const modeAll can't be determined " +
 				"from package source alone"},
 		{name: "same for any type", src: imported + "modeNone | 7\n"},
+		{name: "a constant differs between platforms", src: "package source\n\nconst modeAll = base\n",
+			linux: "package source\n\nconst base = 7\n", windows: "package source\n\nconst base = 6 + 1\n",
+			err: "can't generate mode in another directory, the value of const modeAll can't be determined " +
+				"from package source alone"},
+		{name: "a constant is the same on two platforms", src: "package source\n\nconst modeAll = base\n",
+			linux: "package source\n\nconst base = 7\n", windows: "package source\n\nconst base = 7\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir, out := t.TempDir(), filepath.Join(t.TempDir(), "out")
-			require.NoError(t, os.WriteFile(filepath.Join(dir, "mode.go"), []byte(tt.src), 0o600))
+			for name, src := range map[string]string{"mode.go": tt.src, "a_linux.go": tt.linux, "b_windows.go": tt.windows} {
+				if src != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600))
+				}
+			}
 			gen, err := New("mode", dir) // the source directory accepts them all
 			require.NoError(t, err)
 			require.NoError(t, gen.Parse(dir))
