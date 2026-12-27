@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -600,6 +601,9 @@ func TestGeneratorOutputCompiles(t *testing.T) {
 			path: "../out", pkg: "out", index: "int"},
 		{name: "constants without a type in the source directory", pkg: "source",
 			src: "package source\n\nconst (\n\tstatusUnknown = iota\n\tstatusActive\n\tstatusLarge = 'A' + 1<<32\n)\n"},
+		{name: "constants of a type that is not the enum", pkg: "source",
+			src: "package source\n\ntype status uint8\n\nconst (\n\tstatusUnknown uint8 = 0\n\tstatusActive = uint8(1)\n" +
+				"\tstatusOther = status(2)\n\tstatusBoth = statusOther | 1\n)\n"},
 		{name: "source directory with a type of another package", src: "package source\n\nimport \"io/fs\"\n\ntype status fs.FileMode" + statuses,
 			path: "../src", pkg: "source"},
 	}
@@ -651,6 +655,8 @@ func TestGeneratorOutputChecksValues(t *testing.T) {
 		{name: "enum type of another package", err: "overflows uint32", files: map[string]string{
 			"status.go": "package source\n\nimport \"io/fs\"\n\ntype status fs.FileMode\n\nconst statusUnknown status = 0" + active +
 				"^statusUnknown\n"}},
+		{name: "constant of another type", err: "overflows", files: map[string]string{
+			"status.go": "package source\n\nimport \"io/fs\"\n\ntype status fs.FileMode" + active + "int8(-1)\n"}},
 		{name: "signed enum type of another package", files: map[string]string{
 			"status.go": "package source\n\nimport \"time\"\n\ntype status time.Duration\n\nconst statusUnknown status = 0" + active +
 				"^statusUnknown\n"}},
@@ -669,6 +675,18 @@ func TestGeneratorOutputChecksValues(t *testing.T) {
 		{name: "same value in the file that is built", files: map[string]string{
 			"a.go": "//go:build " + otherOS + "\n\npackage source" + active + "1\n",
 			"b.go": "//go:build " + runtime.GOOS + "\n\npackage source" + active + "2\n"}},
+		{name: "smaller typed value in the file that is built", err: "overflows", files: map[string]string{
+			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(1)\n",
+			"b.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(2)\n",
+			"status.go": "package source\n\ntype status uint8\n"}},
+		{name: "larger typed value in the file that is built", err: "invalid argument: index", files: map[string]string{
+			"a.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(2)\n",
+			"b.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(1)\n",
+			"status.go": "package source\n\ntype status uint8\n"}},
+		{name: "same typed value in the file that is built", files: map[string]string{
+			"a.go":      "//go:build " + otherOS + "\n\npackage source" + active + "uint8(1)\n",
+			"b.go":      "//go:build " + runtime.GOOS + "\n\npackage source" + active + "uint8(2)\n",
+			"status.go": "package source\n\ntype status uint8\n"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -712,8 +730,8 @@ const (
 	require.NoError(t, err)
 	assert.NotContains(t, string(content), "int(modeNone")
 	assert.NotContains(t, string(content), "int(modeRead")
-	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(modeAll-(-1))]")
-	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(modeOther-(-2))]")
+	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(mode(modeAll)-(-1))]")
+	assert.Contains(t, string(content), "var _ = [1]struct{}{}[int(mode(modeOther)-(-2))]")
 }
 
 func TestGeneratorSourcePackage(t *testing.T) {
@@ -1708,6 +1726,17 @@ func TestParseDocComment(t *testing.T) {
 			expected: "Read-Write access level",
 		},
 		{
+			name: "directives of tools filtered, text kept",
+			comments: []string{"// My description", "//", "//go:generate enum -type status", "//nolint:gosec", "//export status", "//nolint",
+				"// nolint", "//nolint // not used"},
+			expected: "My description",
+		},
+		{
+			name:     "text without a space after // kept",
+			comments: []string{"//My description", "//https://example.com", "//note: old", "//nolinter"},
+			expected: "My description https://example.com note: old nolinter",
+		},
+		{
 			name:     "single-line block comment",
 			comments: []string{"/* Should be first */"},
 			expected: "Should be first",
@@ -1943,6 +1972,80 @@ const (
 	assert.Contains(t, string(content), `"off":      StatusInactive`)
 }
 
+func TestGenerateAliasAsWritten(t *testing.T) {
+	gen, err := parseSrc(t, "status", `package test
+type status int
+const (
+	statusA status = iota
+	statusB // enum:alias=\x61,C:\temp,say "hi",вкл,👨‍💻,en cours
+)
+`)
+	require.NoError(t, err)
+	require.NoError(t, gen.Generate())
+	content, err := os.ReadFile(filepath.Join(gen.Path, "status_enum.go"))
+	require.NoError(t, err)
+	for _, key := range []string{`"\\x61"`, `"c:\\temp"`, `"say \"hi\""`, `"вкл"`, "\"👨\u200d💻\"", "\"en\u00a0cours\""} {
+		assert.Regexp(t, "\t"+regexp.QuoteMeta(key)+": +StatusB,\n", string(content))
+	}
+}
+
+func TestGenerateNameOfImport(t *testing.T) {
+	declared := func(name string) string {
+		return "package test\ntype " + name + " int\nconst " + name + "A " + name + " = 1\n"
+	}
+	sql := func(g *Generator) { g.SetGenerateSQL(true) }
+	bson := func(g *Generator) { g.SetGenerateBSON(true) }
+	yaml := func(g *Generator) { g.SetGenerateYAML(true) }
+	tests := []struct {
+		name, typeName, src, taken string
+		option                     func(*Generator)
+	}{
+		{name: "fmt", typeName: "fmt", src: declared("fmt"), taken: "fmt"},
+		{name: "strings", typeName: "strings", src: declared("strings"), taken: "strings"},
+		{name: "driver with sql", typeName: "driver", src: declared("driver"), option: sql, taken: "driver"},
+		{name: "bson with bson", typeName: "bson", src: declared("bson"), option: bson, taken: "bson"},
+		{name: "bsontype with bson", typeName: "bsontype", src: declared("bsontype"), option: bson, taken: "bsontype"},
+		{name: "yaml with yaml", typeName: "yaml", src: declared("yaml"), option: yaml, taken: "yaml"},
+		{name: "constant", typeName: "str", src: "package test\ntype str int\nconst strings str = 1\n", taken: "strings"},
+		{name: "driver without sql", typeName: "driver", src: declared("driver")},
+		{name: "yaml without yaml", typeName: "yaml", src: declared("yaml")},
+		{name: "bson with sql and yaml", typeName: "bson", src: declared("bson"), option: func(g *Generator) { sql(g); yaml(g) }},
+		{name: "type not declared", typeName: "fmt", src: "package test\nconst fmtA = 1\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gen, err := parseSrc(t, tt.typeName, tt.src)
+			require.NoError(t, err)
+			if tt.option != nil {
+				tt.option(gen)
+			}
+			if tt.taken == "" {
+				require.NoError(t, gen.Generate())
+				return
+			}
+			require.EqualError(t, gen.Generate(), tt.taken+" is the name of a package the generated code imports, "+
+				"rename it or generate into another directory")
+			assert.NoFileExists(t, filepath.Join(gen.Path, tt.typeName+"_enum.go"))
+
+			gen.Path = t.TempDir()
+			require.NoError(t, gen.Generate(), "another directory")
+		})
+	}
+}
+
+func TestGenerateUseOfConstants(t *testing.T) {
+	gen, err := parseSrc(t, "status", "package test\ntype status uint8\nconst (\n\tstatusA = 1\n\tstatusB status = 2\n"+
+		"\tstatusC = uint8(3)\n\tstatusD = status(4)\n)\n")
+	require.NoError(t, err)
+	require.NoError(t, gen.Generate())
+	content, err := os.ReadFile(filepath.Join(gen.Path, "status_enum.go"))
+	require.NoError(t, err)
+	for _, line := range []string{"var _ status = statusA", "var _ status = statusB",
+		"var _ = [1]struct{}{}[int(status(statusC)-(3))]", "var _ = [1]struct{}{}[int(status(statusD)-(4))]"} {
+		assert.Contains(t, string(content), line+"\n")
+	}
+}
+
 func TestGenerateConstComments(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -2044,6 +2147,47 @@ const (
 
 	assert.Contains(t, out, "// inline comment wins")
 	assert.NotContains(t, out, "// doc comment")
+}
+
+func TestGenerateCommentOfSingleConst(t *testing.T) {
+	gen, err := parseSrc(t, "status", `package test
+
+type status int
+
+// the first status
+//
+//lint:ignore U1000 used by the generated code
+const statusA status = 1
+
+// the second status
+const statusB status = 2 // enum:alias=second
+
+// not used
+const statusC status = 3 // the third status
+
+//nolint
+const statusD status = 4
+
+// the fifth status
+const statusG status = 7 //nolint:gosec
+
+// the list of the rest
+const (
+	statusE status = 5
+	// the sixth status
+	statusF status = 6
+)
+`)
+	require.NoError(t, err)
+	require.NoError(t, gen.Generate())
+	content, err := os.ReadFile(filepath.Join(gen.Path, "status_enum.go"))
+	require.NoError(t, err)
+	_, vars, _ := strings.Cut(string(content), "// Public constants for status values\nvar (\n")
+	vars, _, _ = strings.Cut(vars, "\n)\n")
+	vars = regexp.MustCompile(` +=.*`).ReplaceAllString(vars, "")
+	assert.Equal(t, "\t// the first status\n\tStatusA\n\t// the second status\n\tStatusB\n\t// the third status\n\tStatusC\n"+
+		"\tStatusD\n\t// the fifth status\n\tStatusG\n\tStatusE\n\t// the sixth status\n\tStatusF", vars)
+	assert.Regexp(t, `"second": +StatusB,`, string(content))
 }
 
 func TestGenerateNoCommentNoDiff(t *testing.T) {

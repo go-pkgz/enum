@@ -138,6 +138,10 @@ func (r *constResolver) addConstBlock(decl *ast.GenDecl) {
 			values, typ = vspec.Values, typeName(vspec.Type)
 		}
 
+		if !decl.Lparen.IsValid() { // the parser leaves the comment above a single const on the declaration
+			vspec.Doc = decl.Doc
+		}
+
 		for j, name := range vspec.Names {
 			if name.Name == "_" {
 				continue
